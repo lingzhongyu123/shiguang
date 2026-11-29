@@ -260,8 +260,12 @@ function refreshAll() {
 
 /* ---- 页签 ---- */
 function switchPane(name) {
-  document.querySelectorAll("nav.tabs button").forEach(function (x) { x.classList.remove("active"); });
-  document.querySelector('nav.tabs button[data-pane="' + name + '"]').classList.add("active");
+  document.querySelectorAll("nav.tabs button").forEach(function (button) {
+    var active = button.dataset.pane === name;
+    button.classList.toggle("active", active);
+    if (active) button.setAttribute("aria-current", "page");
+    else button.removeAttribute("aria-current");
+  });
   ["record", "log", "mem", "profile"].forEach(function (id) {
     $("pane-" + id).hidden = id !== name;
   });
@@ -282,7 +286,7 @@ function greet() {
   var wd = ["日", "一", "二", "三", "四", "五", "六"][now.getDay()];
   var h = now.getHours();
   var g = h < 5 ? "夜深了" : h < 11 ? "早上好" : h < 14 ? "中午好" : h < 18 ? "下午好" : "晚上好";
-  $("greet").innerHTML = g + ",今天 · <b>" + (now.getMonth() + 1) + "月" + now.getDate() + "日 星期" + wd + "</b>";
+  $("greet").innerHTML = g + "，今天是 <b>" + (now.getMonth() + 1) + "月" + now.getDate() + "日 星期" + wd + "</b>";
 }
 /* 任务轮询:提交与页面重开后的恢复共用。
    btn 传 null 表示后台恢复(不锁按钮)。
@@ -403,6 +407,13 @@ function pollJob(jid, btn) {
 }
 
 /* 草稿自动保存:刷新/闪退不丢已输入的口述 */
+function updateModeHint() {
+  var mode = $("inMode").value;
+  var hint = $("modeHint");
+  var period = mode === "/周总结" || mode === "/月总结";
+  hint.hidden = !period && mode !== "/查看画像";
+  hint.textContent = period ? "可以留空直接提交，总结截止到所选日期。" : "可以留空直接查看画像。";
+}
 function saveDraft() {
   try {
     localStorage.setItem("sg_draft", $("inRaw").value);
@@ -410,7 +421,7 @@ function saveDraft() {
   } catch (e) { $("procHint").textContent = "浏览器无法保存草稿，请提交并确认原文已保存后再离开。"; }
 }
 $("inRaw").addEventListener("input", saveDraft);
-$("inMode").addEventListener("change", saveDraft);
+$("inMode").addEventListener("change", function () { updateModeHint(); saveDraft(); });
 $("inDate").addEventListener("change", saveDraft);
 function restoreDraft() {
   try {
@@ -539,7 +550,7 @@ function renderLog() {
         (journal.title ? '<button class="btn small ghost" data-copy-title="' + e.id + '">复制标题</button>' : "") +
         (visibleBody ? '<button class="btn small" data-copy="' + e.id + '">复制正文</button>' : "") +
         '<button class="btn small ghost" data-edit="' + e.id + '">编辑正文</button></div>' +
-        '<div>' + md(visibleBody || "(无正文)") + '</div>';
+        '<div class="journal-text">' + md(visibleBody || "(无正文)") + '</div>';
       if (e.understanding || hasAdvice) card += '<div class="journal-response">';
       if (e.understanding) card += '<h3>理解与回应</h3><div>' + md(e.understanding) + '</div>';
       if (hasAdvice) {
@@ -983,7 +994,7 @@ function refreshJobs() {
         var j = jobs.filter(function (x) { return x.id === b.dataset.restoreJob; })[0];
         var current = $('inRaw').value;
         if (current.trim() && current !== j.raw) stashFailedRaw(current);
-        $('inRaw').value = j.raw; $('inMode').value = j.mode || ''; $('inDate').value = j.date || todayKey();
+        $('inRaw').value = j.raw; $('inMode').value = j.mode || ''; $('inDate').value = j.date || todayKey(); updateModeHint();
         saveDraft(); $('inRaw').focus(); toast('原文已取回；原有草稿已暂存');
       };
     });
@@ -1012,7 +1023,7 @@ function recoverSession() {
     if (j && j.id && !_poller) { _pendingNew = {t0: Date.now()}; pollJob(j.id, null); }
     var pending = JSON.parse(localStorage.getItem('sg_submission') || 'null');
     if (pending && pending.raw && !$('inRaw').value.trim()) {
-      $('inRaw').value = pending.raw; $('inMode').value = pending.mode || ''; $('inDate').value = pending.date || todayKey(); saveDraft();
+      $('inRaw').value = pending.raw; $('inMode').value = pending.mode || ''; $('inDate').value = pending.date || todayKey(); updateModeHint(); saveDraft();
     }
     var fr = localStorage.getItem('sg_failed_raw');
     if (fr && !$('inRaw').value.trim()) {
@@ -1028,6 +1039,7 @@ function recoverSession() {
 greet();
 $('inDate').value = todayKey();
 restoreDraft();
+updateModeHint();
 fetch('/api/profile').then(function (r) {
   if (r.status === 401) showLogin();
   else if (!r.ok) throw new Error('服务暂时不可用');

@@ -67,29 +67,34 @@ header.app h1 { font-size: 22px; }
 header.app .sub { color: var(--muted); font-size: 12.5px; margin-top: 2px; }
 nav.tabs {
   position: fixed;
-  left: 0; right: 0; bottom: 0;
-  background: var(--surface);
-  border-top: 1px solid var(--line);
+  left: 50%;
+  bottom: calc(8px + env(safe-area-inset-bottom, 0px));
+  transform: translateX(-50%);
+  width: calc(100% - 24px);
+  max-width: 640px;
   display: flex;
-  padding-bottom: env(safe-area-inset-bottom, 0px);
+  padding: 4px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  box-shadow: 0 3px 14px rgba(18, 31, 39, .14);
   z-index: 10;
 }
 nav.tabs button {
-  flex: 1;
-  background: none;
-  border: none;
-  color: var(--muted);
-  font-family: var(--font-body);
-  font-size: 12px;
-  padding: 8px 0 6px;
-  cursor: pointer;
   position: relative;
+  flex: 1;
+  min-height: 44px;
+  border: none;
+  border-radius: 13px;
+  background: transparent;
+  color: var(--fg);
+  font: 500 14px var(--font-body);
+  cursor: pointer;
 }
-nav.tabs button.active { color: var(--accent); font-weight: 600; }
-nav.tabs button .ic { display: block; font-size: 17px; line-height: 1.2; }
+nav.tabs button.active { background: var(--accent-soft); color: var(--accent); font-weight: 700; }
 nav.tabs button .dot {
   position: absolute;
-  top: 6px; right: 22%;
+  top: 1px; right: 3%;
   min-width: 16px; height: 16px;
   border-radius: 99px;
   background: var(--pending);
@@ -158,9 +163,6 @@ textarea:focus, input:focus, select:focus { outline: 2px solid var(--accent); ou
 .empty { color: var(--muted); text-align: center; padding: 30px 10px; }
 details summary { cursor: pointer; color: var(--accent); font-size: 13.5px; margin-top: 6px; }
 .hint { color: var(--muted); font-size: 12.5px; }
-.greet { font-size: 13px; color: var(--muted); }
-.greet b { color: var(--fg); font-weight: 600; }
-.ask { font-family: var(--font-display); font-size: 19px; margin: 4px 0 2px; }
 .etabs { display: flex; gap: 6px; margin: 10px 0 8px; flex-wrap: wrap; }
 .etabs button {
   background: var(--bg);
@@ -233,12 +235,13 @@ ul.plain li:last-child { border-bottom: none; }
 .dhead { display: flex; align-items: center; gap: 8px; padding: 12px 14px; cursor: pointer; user-select: none; }
 .dhead .dcount { margin-left: auto; color: var(--muted); font-size: 12px; }
 .darrow { color: var(--muted); font-size: 12px; width: 1em; display: inline-block; }
-.dbody { border-top: 1px solid var(--line); padding: 10px 12px; }
-.ecard { border: 1px solid var(--line); border-radius: 10px; margin: 8px 0; }
+.dbody { border-top: 1px solid var(--line); padding: 2px 12px; }
+.ecard { border-top: 1px solid var(--line); margin: 0; }
+.ecard:first-child { border-top: 0; }
 .ecard.collapsed { background: transparent; }
-.ehead { display: flex; align-items: center; gap: 6px; padding: 10px 12px; cursor: pointer; user-select: none; font-size: 14px; }
+.ehead { display: flex; align-items: center; gap: 6px; min-height: 44px; padding: 8px 2px; cursor: pointer; user-select: none; font-size: 15px; }
 .ehead .darrow { margin-left: auto; }
-.efull { border-top: 1px solid var(--line); padding: 10px 12px 12px; }
+.efull { padding: 0 2px 16px; }
 
 /* ---- 流畅度优化 ---- */
 /* 点按即时反馈:所有可点元素轻微缩放 + 高亮透明化 */
@@ -286,18 +289,38 @@ textarea:focus, input:focus, select:focus { outline: none; box-shadow: 0 0 0 3px
 .recovery-raw { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 220px; overflow: auto; }
 .review-notice { padding: 10px; background: var(--accent-soft); border-radius: 8px; margin-bottom: 8px; }
 
-.revisit h2 { margin: 0; }
+.composer h2, .revisit h2 { font-size: 21px; line-height: 1.4; }
+.composer textarea { display: block; margin: 10px 0 0; font-size: 16px; line-height: 1.75; }
+.composer-options { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 10px; }
+.composer-options select, .composer-options input { min-width: 0; min-height: 44px; padding: 6px 8px; font-size: 14px; }
+.composer-options .fld { color: var(--fg); }
+.composer-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+.composer-actions .btn { min-height: 44px; margin: 0; }
+.composer-actions #btnProcess { flex: 1; }
+.composer #procHint { margin: 10px 0 0; }
+.revisit .hint { margin: 0; font-variant-numeric: tabular-nums; }
+.revisit .btn { min-height: 44px; }
+#revisitExcerpt { margin: 8px 0; line-height: 1.85; }
+@media (max-width: 360px) {
+  body { padding-left: 10px; padding-right: 10px; }
+  .composer-actions .btn { padding-inline: 12px; }
+}
+@media (prefers-color-scheme: dark) {
+  :root:not(.light) .btn:not(.ghost, .warn, .danger),
+  :root:not(.light) .etabs button.active { color: #172532; }
+}
 .revisit .row { justify-content: space-between; align-items: center; }
 #revisitExcerpt { white-space: pre-wrap; overflow-wrap: anywhere; }
+.journal-text { font-size: 16px; line-height: 1.95; }
 .journal-response {
-  background: var(--accent-soft);
-  border-radius: 8px;
-  padding: 12px;
+  border-top: 1px solid var(--line);
+  padding-top: 14px;
+  line-height: 1.85;
   overflow-wrap: anywhere;
 }
 .journal-actions { margin-bottom: 12px; }
 .journal-response { margin-top: 14px; }
-.journal-response h3 { font-size: inherit; margin: 10px 0 6px; }
+.journal-response h3 { font-size: 16px; margin: 10px 0 6px; }
 .journal-response h3:first-child { margin-top: 0; }
 
 #app::before {
@@ -332,9 +355,9 @@ textarea:focus, input:focus, select:focus { outline: none; box-shadow: 0 0 0 3px
   color: #fff;
   text-shadow: 0 1px 3px rgba(0, 0, 0, .75);
 }
-#sceneryHeader h1 { font-size: clamp(25px, 6vw, 34px); }
+#sceneryHeader h1 { font-size: clamp(32px, 8vw, 46px); line-height: 1.25; letter-spacing: .06em; }
 #sceneryHeader .sub { color: #f6f5f0; }
-.scenery-credit { color: #fff; font-size: 11px; margin-top: 6px; align-self: flex-start; }
+.scenery-credit { color: #fff; font-size: 12px; text-underline-offset: 3px; padding-block: 3px; margin-top: 2px; align-self: flex-start; }
 .scenery-next {
   position: absolute;
   top: calc(8px + env(safe-area-inset-top, 0px));
