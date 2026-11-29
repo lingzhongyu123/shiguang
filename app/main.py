@@ -187,6 +187,22 @@ def list_jobs():
             return [dict(r) for r in cur.fetchall()]
 
 
+@app.delete("/api/jobs/{jid}", dependencies=[Depends(auth.require_login)])
+def delete_job(jid: str):
+    with db.db() as conn:
+        with conn.cursor() as cur:
+            # DELETE takes the same row lock as archiving. A deleted job cannot
+            # pass _process's locked status check and archive a late reply.
+            cur.execute("DELETE FROM jobs WHERE id=%s"
+                        " AND status IN ('queued','running','failed')"
+                        " AND entry_id IS NULL RETURNING id", (jid,))
+            if not cur.fetchone():
+                cur.execute("SELECT id FROM jobs WHERE id=%s", (jid,))
+                if cur.fetchone():
+                    raise HTTPException(status_code=409, detail="记录已完成，请到日志页查看或删除")
+    return {"ok": True}
+
+
 @app.post("/api/jobs/{jid}/retry", dependencies=[Depends(auth.require_login)])
 def retry_job(jid: str, tasks: BackgroundTasks):
     with db.db() as conn:

@@ -987,8 +987,33 @@ function refreshJobs() {
         '<p class="hint">' + esc(j.error || '') + '</p><div class="row">' +
         (j.raw ? '<button class="btn small ghost" data-restore-job="' + esc(j.id) + '">取回原文</button>' : '') +
         '<button class="btn small" data-retry-job="' + esc(j.id) + '" data-status="' + j.status + '">' +
-        (j.status === 'failed' ? '重新处理' : '查看处理进度') + '</button></div></details>';
+        (j.status === 'failed' ? '重新处理' : '查看处理进度') + '</button>' +
+        '<button class="btn small danger" data-delete-job="' + esc(j.id) + '">删除</button></div></details>';
     }).join('');
+    box.querySelectorAll('[data-delete-job]').forEach(function (b) {
+      b.onclick = function () {
+        if (!confirm("删除这条未完成记录？服务端保存的原文会被删除，正在处理的结果也会丢弃。")) return;
+        var jid = b.dataset.deleteJob;
+        b.disabled = true;
+        api("DELETE", "/api/jobs/" + encodeURIComponent(jid)).then(function () {
+          if (_poller && _poller.jid === jid) {
+            clearInterval(_poller.ival);
+            _poller = null;
+            _pendingNew = null;
+            $("btnProcess").disabled = false;
+            $("btnProcess").textContent = "提交并处理";
+            $("procHint").textContent = DEFAULT_HINT;
+            renderLog();
+          }
+          try {
+            var saved = JSON.parse(localStorage.getItem("sg_job") || "null");
+            if (saved && saved.id === jid) localStorage.removeItem("sg_job");
+          } catch (e) {}
+          toast("未完成记录已删除");
+          refreshJobs();
+        }).catch(function (e) { toast(e.message); b.disabled = false; refreshJobs(); });
+      };
+    });
     box.querySelectorAll('[data-restore-job]').forEach(function (b) {
       b.onclick = function () {
         var j = jobs.filter(function (x) { return x.id === b.dataset.restoreJob; })[0];
