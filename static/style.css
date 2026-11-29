@@ -335,3 +335,21 @@ textarea:focus, input:focus, select:focus { outline: none; box-shadow: 0 0 0 3px
 #sceneryHeader h1 { font-size: clamp(25px, 6vw, 34px); }
 #sceneryHeader .sub { color: #f6f5f0; }
 .scenery-credit { color: #fff; font-size: 11px; margin-top: 6px; align-self: flex-start; }
+.scenery-next {
+  position: absolute;
+  top: calc(8px + env(safe-area-inset-top, 0px));
+  right: 12px;
+  min-height: 44px;
+  padding: 0 12px;
+  border: 1px solid rgba(255, 255, 255, .4);
+  border-radius: 22px;
+  background: rgba(22, 34, 38, .64);
+  color: white;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.scenery-next:focus-visible, .scenery-credit:focus-visible {
+  outline: 2px solid white;
+  outline-offset: 2px;
+}

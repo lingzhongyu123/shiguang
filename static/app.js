@@ -169,25 +169,56 @@ function setScenery() {
     { file: "yosemite", name: "优胜美地山谷", author: "Ted Wakabayashi", license: "公有领域", source: "Tunnel_view,_Yosemite.jpg" },
     { file: "moraine-lake", name: "加拿大梦莲湖", author: "Mike Boehmer", license: "CC BY 2.0", source: "Moraine_Lake.jpg" },
     { file: "dolomites", name: "多洛米蒂山脉", author: "BobTanGo", license: "CC BY 4.0", source: "The_Dolomites_from_Seceda.jpg" },
-    { file: "qinghai-lake", name: "青海湖", author: "Jonashtand", license: "CC BY-SA 4.0", source: "202606_Qinghai_Lake_01.jpg" }
+    { file: "qinghai-lake", name: "青海湖", author: "Jonashtand", license: "CC BY-SA 4.0", source: "202606_Qinghai_Lake_01.jpg" },
+    { file: "zhangye-danxia", name: "张掖七彩丹霞", author: "Terry Wu", license: "CC BY-SA 2.0", source: "Colourful_mountains_of_the_Zhangye_National_Geopark.jpg" },
+    { file: "nam-tso", name: "西藏纳木错", author: "Ines Yeh", license: "CC BY 2.0", source: "Nam_Tso_Lake,_Tibet.jpg" },
+    { file: "kirkjufell", name: "冰岛教会山", author: "Jakub Hałun", license: "CC BY 4.0", source: "Kirkjufell,_Iceland,_20240714_1631_0710.jpg" },
+    { file: "bromo", name: "印尼布罗莫火山日出", author: "Thomas Fuhrmann", license: "CC BY-SA 4.0", source: "Gunung_Bromo_sunrise_-_Indonesia.jpg" },
+    { file: "cuernos", name: "智利百内角峰", author: "Diego Delso", license: "CC BY-SA 3.0", source: "Cuernos_del_Paine,_Parque_Nacional_Torres_del_Paine,_Chile1.jpg" }
   ];
-  var previous;
-  try { previous = sessionStorage.getItem("sg_scenery"); } catch (e) {}
-  var choices = scenes.filter(function (scene) { return scene.file !== previous; });
-  var scene = choices[Math.floor(Math.random() * choices.length)];
-  try { sessionStorage.setItem("sg_scenery", scene.file); } catch (e) {}
-  var url = "/scenery/" + scene.file + ".webp";
-  var image = new Image();
-  image.onload = function () {
-    document.body.style.setProperty("--scenery", 'url("' + url + '")');
-    $("app").classList.add("with-scenery");
-    var credit = $("sceneryCredit");
-    credit.textContent = [scene.name, scene.author, scene.license].filter(Boolean).join(" · ");
-    credit.href = "https://commons.wikimedia.org/wiki/File:" + encodeURIComponent(scene.source);
-    credit.title = "原图及许可 · 网页版已缩放并裁切显示";
-    credit.hidden = false;
-  };
-  image.src = url;
+  var seen = [];
+  try {
+    var saved = JSON.parse(localStorage.getItem("sg_scenery_seen"));
+    if (Array.isArray(saved)) seen = saved;
+  } catch (e) {}
+  var button = $("btnScenery");
+  function change(manual) {
+    if (button.disabled) return;
+    button.disabled = true;
+    var choices = scenes.filter(function (scene) { return !seen.includes(scene.file); });
+    var newRound = !choices.length;
+    if (newRound) {
+      var last = seen[seen.length - 1];
+      choices = scenes.filter(function (scene) { return scene.file !== last; });
+    }
+    function load(attempt) {
+      var scene = choices.splice(Math.floor(Math.random() * choices.length), 1)[0];
+      var url = "/scenery/" + scene.file + ".webp";
+      var image = new Image();
+      image.onload = function () {
+        document.body.style.setProperty("--scenery", 'url("' + url + '")');
+        $("app").classList.add("with-scenery");
+        var credit = $("sceneryCredit");
+        credit.textContent = [scene.name, scene.author, scene.license].join(" · ");
+        credit.href = "https://commons.wikimedia.org/wiki/File:" + encodeURIComponent(scene.source);
+        credit.title = "原图及许可 · 网页版已缩放并裁切显示";
+        credit.hidden = false;
+        if (newRound) seen = [];
+        seen.push(scene.file);
+        try { localStorage.setItem("sg_scenery_seen", JSON.stringify(seen)); } catch (e) {}
+        button.disabled = false;
+      };
+      image.onerror = function () {
+        if (attempt === 1 && choices.length) return load(2);
+        button.disabled = false;
+        if (manual) toast("风景暂时加载失败，可以再试一次");
+      };
+      image.src = url;
+    }
+    load(1);
+  }
+  button.onclick = function () { change(true); };
+  change(false);
 }
 if (typeof Image !== "undefined") setScenery();
 
