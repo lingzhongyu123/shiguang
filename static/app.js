@@ -186,7 +186,15 @@ function setScenery() {
     { file: "nam-tso", name: "西藏纳木错", author: "Ines Yeh", license: "CC BY 2.0", source: "Nam_Tso_Lake,_Tibet.jpg" },
     { file: "kirkjufell", name: "冰岛教会山", author: "Jakub Hałun", license: "CC BY 4.0", source: "Kirkjufell,_Iceland,_20240714_1631_0710.jpg" },
     { file: "bromo", name: "印尼布罗莫火山日出", author: "Thomas Fuhrmann", license: "CC BY-SA 4.0", source: "Gunung_Bromo_sunrise_-_Indonesia.jpg" },
-    { file: "cuernos", name: "智利百内角峰", author: "Diego Delso", license: "CC BY-SA 3.0", source: "Cuernos_del_Paine,_Parque_Nacional_Torres_del_Paine,_Chile1.jpg" }
+    { file: "cuernos", name: "智利百内角峰", author: "Diego Delso", license: "CC BY-SA 3.0", source: "Cuernos_del_Paine,_Parque_Nacional_Torres_del_Paine,_Chile1.jpg" },
+    { file: "west-lake", name: "杭州西湖", author: "Jakub Hałun", license: "CC BY-SA 3.0", source: "20090524_Hangzhou_West_Lake_7531.jpg" },
+    { file: "erhai", name: "大理洱海", author: "Ngguls", license: "CC BY-SA 4.0", source: "20260223_Erhai_Park_in_Dali,_Yunnan.jpg" },
+    { file: "tian-shan", name: "天山天池", author: "Tomskyhaha", license: "CC BY-SA 4.0", source: "A_tour_in_Tian_Mountain_Heavenly_Lake_Scenic_Area_20.jpg" },
+    { file: "yading", name: "稻城亚丁雪山", author: "Toni Wöhrl & Sang Cai", license: "CC BY-SA 4.0", source: "Sacred_mountain_Xiannairi_Yading_Biosphere_Reserve.jpg" },
+    { file: "mt-fuji", name: "河口湖富士山", author: "Midori", license: "CC BY 3.0", source: "Lake_Kawaguchiko_Sakura_Mount_Fuji_4.JPG" },
+    { file: "lake-louise", name: "加拿大露易丝湖", author: "Chensiyuan", license: "CC BY-SA 4.0", source: "1_lake_louise_pano_2019.jpg" },
+    { file: "matterhorn", name: "瑞士马特洪峰", author: "Jean Schmitt", license: "CC BY-SA 4.0", source: "Milky_way_over_the_Stellisee_and_view_of_the_Matterhorn.jpg" },
+    { file: "milford-sound", name: "新西兰米尔福德峡湾", author: "Krzysztof Golik", license: "CC BY-SA 4.0", source: "Milford_Sound_in_Fiordland_National_Park_04.jpg" }
   ];
   var seen = [];
   try {
