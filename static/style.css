@@ -2,10 +2,10 @@
 :root {
   --bg: #F7F5F1;
   --surface: #FFFFFF;
-  --scenery-card: rgba(255, 255, 255, .68);
-  --scenery-input: rgba(255, 255, 255, .55);
+  --scenery-card: rgba(255, 255, 255, .57);
+  --scenery-input: rgba(255, 255, 255, .48);
   --scenery-muted: #4d5863;
-  --scenery-shade: rgba(247, 245, 241, .26);
+  --scenery-shade: rgba(247, 245, 241, .15);
   --fg: #2A3140;
   --muted: #8A8F99;
   --accent: #3A5A80;
@@ -23,10 +23,10 @@
   :root:not(.light) {
     --bg: #191D24;
     --surface: #222833;
-    --scenery-card: rgba(34, 40, 51, .74);
-    --scenery-input: rgba(25, 29, 36, .55);
+    --scenery-card: rgba(34, 40, 51, .64);
+    --scenery-input: rgba(25, 29, 36, .49);
     --scenery-muted: #bac3ce;
-    --scenery-shade: rgba(25, 29, 36, .34);
+    --scenery-shade: rgba(25, 29, 36, .22);
     --fg: #E9E6DF;
     --muted: #949CA8;
     --accent: #85AACB;
@@ -334,7 +334,7 @@ textarea:focus, input:focus, select:focus { outline: none; box-shadow: 0 0 0 3px
 #app.with-scenery .card {
   background: var(--scenery-card);
   border-color: transparent;
-  backdrop-filter: blur(3px);
+  backdrop-filter: blur(2px);
 }
 #app.with-scenery .card .hint { color: var(--scenery-muted); }
 #app.with-scenery :is(textarea, input[type="text"], input[type="date"], select) {
