@@ -63,7 +63,7 @@ def _loads_repair(s):
         return None
 
 
-def _extract_json(text):
+def _extract_json(text, required_keys=("polished",)):
     """从模型输出中抠出第一个可解析的平衡 JSON 对象;失败返回 None。"""
     text = re.sub(r"^```(?:json)?|```$", "", text.strip(), flags=re.M).strip()
     pos = 0
@@ -97,8 +97,9 @@ def _extract_json(text):
             return None
         d = _loads_repair(text[start:end])
         # A valid nested summary/memory object is NOT a valid top-level response.
-        if isinstance(d, dict) and isinstance(d.get("polished"), str):
-            return d
+        if isinstance(d, dict) and any(k in d for k in required_keys):
+            if "polished" not in required_keys or isinstance(d.get("polished"), str):
+                return d
         pos = start + 1  # 这个 { 不是合法对象,从下一个继续找
 
 
@@ -238,6 +239,7 @@ def parse_json_result(text, raw, date, mode):
         summary = ""
 
     advice = []
+    raw_advice_refs = []
     for a in _array(d.get("advice")):
         if isinstance(a, str):
             if a.strip():
@@ -254,6 +256,10 @@ def parse_json_result(text, raw, date, mode):
             line += ("\n" if line else "") + "目的:" + str(a["purpose"]).strip()
         if line:
             advice.append(line)
+            for ref in _array(a.get("references")):
+                raw_advice_refs.append(ref)
+    for ref in _array(d.get("references")):
+        raw_advice_refs.append(ref)
 
     mem = []
     for m in _array(d.get("memories")):
@@ -305,11 +311,14 @@ def parse_json_result(text, raw, date, mode):
 
     if mode == "/只润色":
         summary, advice, mem, events = "", [], [], []
+        raw_advice_refs = []
         for key in ("understanding", "growth", "takeaway", "profile_delta"):
             d[key] = ""
 
     return {"date": date, "mode": mode or "", "raw": raw,
             "polished": polished, "summary": summary, "advice": advice,
+            "adviceRefsRaw": raw_advice_refs if not recovered else [],
+            "adviceRefs": [],
             "understanding": str(d.get("understanding") or "").strip(),
             "growth": str(d.get("growth") or "").strip(),
             "takeaway": str(d.get("takeaway") or "").strip(),
@@ -403,3 +412,148 @@ def parse_profile_textarea(txt):
             if line and line != "(暂无)":
                 sections[sec].append(line)
     return sections
+
+
+_ENTRY_REF_RE = re.compile(r"\[?(?:日志|entry)\s*#\s*(\d+)\]?", re.IGNORECASE)
+
+
+def _coerce_entry_id(val):
+    if isinstance(val, bool):
+        return None
+    if isinstance(val, int):
+        return val
+    if isinstance(val, str) and val.strip().isdigit():
+        return int(val.strip())
+    if isinstance(val, dict):
+        for k in ("entry_id", "entryId", "id"):
+            eid = _coerce_entry_id(val.get(k))
+            if eid is not None:
+                return eid
+    return None
+
+
+def _sanitize_entry_refs_in_text(text, allowed_ids):
+    if not text:
+        return text
+    def _repl(m):
+        eid = int(m.group(1))
+        if eid in allowed_ids:
+            return m.group(0)
+        return ""
+    cleaned = _ENTRY_REF_RE.sub(_repl, text)
+    return re.sub(r"[ \t]{2,}", " ", cleaned).strip()
+
+
+def verify_advice_refs(parsed, allowed_entries):
+    """仅保留确实在本次检索上下文(recent/related/period)中出现过的日志引用，并填写真实日期。"""
+    if not parsed or parsed.get("mode") == "/只润色" or parsed.get("format") in ("raw", "recovered", "legacy"):
+        parsed["adviceRefs"] = []
+        return []
+    allowed = allowed_entries or {}
+    allowed_ids = set(allowed.keys())
+    candidates = []
+    for ref in parsed.get("adviceRefsRaw") or []:
+        eid = _coerce_entry_id(ref)
+        if eid is not None:
+            candidates.append(eid)
+    for field in ("understanding", "growth"):
+        val = parsed.get(field) or ""
+        for m in _ENTRY_REF_RE.finditer(val):
+            candidates.append(int(m.group(1)))
+        parsed[field] = _sanitize_entry_refs_in_text(val, allowed_ids)
+    cleaned_advice = []
+    for item in parsed.get("advice") or []:
+        for m in _ENTRY_REF_RE.finditer(item):
+            candidates.append(int(m.group(1)))
+        cleaned_advice.append(_sanitize_entry_refs_in_text(item, allowed_ids))
+    parsed["advice"] = cleaned_advice
+
+    verified = []
+    seen = set()
+    for eid in candidates:
+        if eid in allowed_ids and eid not in seen:
+            seen.add(eid)
+            info = allowed[eid]
+            verified.append({
+                "id": eid,
+                "date": info.get("date") or "",
+                "title": info.get("title") or "",
+            })
+    parsed["adviceRefs"] = verified
+    return verified
+
+
+def parse_ask_result(text, allowed_entries):
+    """解析『问问我的日志』JSON 输出，严格校验引用 ID 与事实/推断区分。"""
+    allowed = allowed_entries or {}
+    allowed_ids = set(allowed.keys())
+    d = _extract_json(text or "", required_keys=("answer", "answered", "facts", "interpretations"))
+    if not isinstance(d, dict):
+        return {
+            "answered": False,
+            "answer": "未能解析模型返回的结果，请稍后重试。",
+            "facts": [],
+            "interpretations": [],
+            "sources": [],
+            "limitations": "模型输出格式异常，未采信任何未验证结论。",
+        }
+
+    raw_answer = str(d.get("answer") or "").strip()
+    answer = _sanitize_entry_refs_in_text(raw_answer, allowed_ids)
+    limitations = _sanitize_entry_refs_in_text(str(d.get("limitations") or "").strip(), allowed_ids)
+
+    def _clean_claims(items, require_valid_id=False):
+        out = []
+        for item in _array(items):
+            if isinstance(item, str):
+                txt = _sanitize_entry_refs_in_text(item.strip(), allowed_ids)
+                eids = [int(m.group(1)) for m in _ENTRY_REF_RE.finditer(item) if int(m.group(1)) in allowed_ids]
+            elif isinstance(item, dict):
+                raw_txt = str(item.get("text") or "").strip()
+                txt = _sanitize_entry_refs_in_text(raw_txt, allowed_ids)
+                eids = []
+                for raw_id in _array(item.get("entry_ids") or item.get("entryIds") or item.get("sources")):
+                    eid = _coerce_entry_id(raw_id)
+                    if eid is not None and eid in allowed_ids and eid not in eids:
+                        eids.append(eid)
+                for m in _ENTRY_REF_RE.finditer(raw_txt):
+                    eid = int(m.group(1))
+                    if eid in allowed_ids and eid not in eids:
+                        eids.append(eid)
+            else:
+                continue
+            if not txt:
+                continue
+            if require_valid_id and not eids:
+                continue
+            out.append({"text": txt, "entryIds": eids})
+        return out
+
+    facts = _clean_claims(d.get("facts"), require_valid_id=True)
+    interpretations = _clean_claims(d.get("interpretations"), require_valid_id=False)
+
+    cited_ids = []
+    for c in facts + interpretations:
+        for eid in c["entryIds"]:
+            if eid not in cited_ids:
+                cited_ids.append(eid)
+    for m in _ENTRY_REF_RE.finditer(raw_answer):
+        eid = int(m.group(1))
+        if eid in allowed_ids and eid not in cited_ids:
+            cited_ids.append(eid)
+
+    sources = [
+        {"id": eid, "date": allowed[eid].get("date") or "", "title": allowed[eid].get("title") or ""}
+        for eid in cited_ids if eid in allowed
+    ]
+    answered = bool(d.get("answered")) and bool(answer or facts or interpretations)
+    if not answered and not answer:
+        answer = "在所选时间范围的日志中，没有找到足够依据来回答这个问题。"
+    return {
+        "answered": answered,
+        "answer": answer,
+        "facts": facts,
+        "interpretations": interpretations,
+        "sources": sources,
+        "limitations": limitations,
+    }

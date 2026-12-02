@@ -376,3 +376,78 @@ textarea:focus, input:focus, select:focus { outline: none; box-shadow: 0 0 0 3px
   outline: 2px solid white;
   outline-offset: 2px;
 }
+
+/* ---- 紧凑情绪月历 ---- */
+.cal-card { padding: 12px 14px; }
+.cal-head { display: flex; align-items: center; gap: 6px; margin-bottom: 8px; flex-wrap: wrap; }
+.cal-head strong { font-size: 15px; min-width: 84px; text-align: center; }
+.cal-head #btnCalToday { margin-left: auto; }
+.cal-weekdays, .cal-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 3px; }
+.cal-weekdays { margin-bottom: 4px; text-align: center; font-size: 11.5px; color: var(--muted); }
+.cal-pad { min-height: 44px; }
+.cal-day {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  padding: 3px 2px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--fg);
+  font-family: var(--font-body);
+  cursor: pointer;
+}
+.cal-day:hover { background: var(--accent-soft); }
+.cal-day.today { border-color: var(--line); }
+.cal-day.selected { background: var(--accent-soft); border-color: var(--accent); font-weight: 700; }
+.cal-num { font-size: 11.5px; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.cal-emoji { font-size: 15px; line-height: 1.25; min-height: 18px; }
+.cal-dot {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--accent);
+  position: absolute;
+  top: 4px;
+  right: 5px;
+}
+.cal-mood-bar { margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--line); }
+.cal-mood-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 6px; }
+.mood-picker { display: flex; gap: 6px; flex-wrap: wrap; }
+.mood-btn {
+  flex: 1 1 auto;
+  min-height: 36px;
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+  border-radius: 99px;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--font-body);
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.mood-btn.active { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); font-weight: 600; }
+
+/* ---- 历史检索与问问日志 ---- */
+.search-card, .ask-card { padding: 12px 14px; }
+.search-dates { margin-top: 8px; gap: 6px; }
+.search-dates input[type="date"] { flex: 1; min-width: 0; font-size: 13px; padding: 6px 8px; }
+.search-item { padding: 10px 0; border-top: 1px dashed var(--line); }
+.search-item:first-child { border-top: none; }
+.search-snippet { font-size: 13.5px; color: var(--fg); margin: 4px 0 6px; line-height: 1.6; overflow-wrap: anywhere; }
+.search-snippet mark { background: var(--pending-soft); color: inherit; padding: 0 2px; border-radius: 3px; }
+.search-pager { display: flex; justify-content: space-between; align-items: center; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
+
+.ask-summary { font-weight: 600; font-size: 14.5px; color: var(--accent); cursor: pointer; margin-top: 0; }
+.ask-body { margin-top: 8px; }
+.ask-section { margin-top: 10px; padding-top: 8px; border-top: 1px dashed var(--line); }
+.ask-section h4 { font-size: 13.5px; margin: 0 0 4px; color: var(--accent); }
+.ask-coverage { font-size: 12px; color: var(--muted); background: var(--bg); padding: 6px 10px; border-radius: 8px; margin-top: 10px; }
+.ask-claim { margin: 6px 0; line-height: 1.65; overflow-wrap: anywhere; }
+.ask-cites { display: inline-flex; flex-wrap: wrap; gap: 4px; margin-left: 4px; vertical-align: middle; }
+.advice-refs { margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--line); }
+.advice-refs .row { margin-top: 4px; }
+.btn.voice-active { background: var(--pending-soft); color: var(--pending); }

@@ -136,3 +136,68 @@ test('memo decoding handles UTF16 and GB encoded Chinese',()=>{
   assert.equal(c.decodeNote(Uint8Array.from([255,254,45,78]).buffer),'中');
   assert.equal(c.decodeNote(Uint8Array.from([214,208,206,196]).buffer),'中文');
 });
+
+test('obsolete add-to-todo button removed and verified adviceRefs render clickable',()=>{
+  const {context:c,element:e}=harness();
+  c.state.entries=[{
+    id:9,date:'2026-11-30',polished:'# 今天\n正文',
+    advice:['观察: 之前试过。\n建议: 继续。\n目的: 稳步推进'],
+    adviceRefs:[{id:2,date:'2026-10-05',title:'十月记录'}]
+  }];
+  c.renderLog();
+  const html=e('logList').innerHTML;
+  assert.doesNotMatch(html,/data-todo=/);
+  assert.doesNotMatch(html,/转为待办/);
+  assert.match(html,/data-source="2"/);
+  assert.match(html,/2026-10-05 日志 #2/);
+});
+
+test('highlightEscaped escapes HTML/XSS and highlights literal words',()=>{
+  const {context:c}=harness();
+  const out=c.highlightEscaped('<img src=x onerror=alert(1)> 完成100%测试',['100%','<img']);
+  assert.doesNotMatch(out,/<img/);
+  assert.match(out,/<mark>&lt;img<\/mark>/);
+  assert.match(out,/<mark>100%<\/mark>/);
+});
+
+test('calendar is Monday-first, marks entries independently, and leaves unrated blank',()=>{
+  const {context:c,element:e}=harness();
+  assert.equal(c.buildCalendarCells('2026-11').leadingBlanks,6); // 2026-11-01 is Sunday
+  assert.equal(c.buildCalendarCells('2026-12').leadingBlanks,1); // 2026-12-01 is Tuesday
+  assert.equal(c.shiftMonth('2026-01',-1),'2025-12');
+  assert.equal(c.shiftMonth('2026-12',1),'2027-01');
+  c.state.calMonth='2026-11';
+  c.state.calEntryCounts={'2026-11-02':2};
+  c.state.moods={'2026-11-03':'愉快'};
+  c.renderCalendar();
+  const gridHtml=e('calGrid').innerHTML;
+  assert.match(gridHtml,/data-cal-date="2026-11-02"[^>]*>.*?<span class="cal-dot"/);
+  assert.match(gridHtml,/data-cal-date="2026-11-03"[^>]*>.*?🙂/);
+  assert.doesNotMatch(gridHtml,/data-cal-date="2026-11-04"[^>]*>.*?(?:😞|😣|😐|🙂|😄|cal-dot)/);
+});
+
+test('ask range supports past month and renderAskResult escapes DOM safely',()=>{
+  const {context:c,element:e}=harness();
+  assert.deepEqual(JSON.parse(JSON.stringify(c.computeAskRange('30d','','','2026-12-02'))),
+    {start:'2026-11-03',end:'2026-12-02'});
+  c.renderAskResult({
+    answered:true,
+    answer:'测试回答 <script>alert(1)</script>',
+    facts:[{text:'事实 <b>粗体</b>',entryIds:[15]}],
+    interpretations:[{text:'试探推断 <img src=x>',entryIds:[15]}],
+    limitations:'仅覆盖近一月',
+    sources:[{id:15,date:'2026-11-20',title:'标题'}],
+    coverage:{start:'2026-11-03',end:'2026-12-02',examinedCount:3,totalInRange:3,mode:'full'}
+  });
+  const html=e('askResult').innerHTML;
+  assert.doesNotMatch(html,/<script>|<b>粗体|<img/);
+  assert.match(html,/已核对 3 \/ 3 篇日志（完整覆盖）/);
+  assert.match(html,/data-source="15"/);
+});
+
+test('index.html removes goals/todos cards and keeps 那年今日 before composer with voice button',()=>{
+  const html=fs.readFileSync('static/index.html','utf8');
+  assert.doesNotMatch(html,/活跃目标|行动事项|id="goalNew"|id="todoNew"|id="btnGoalAdd"|id="btnTodoAdd"/);
+  assert.ok(html.indexOf('id="revisitCard"') < html.indexOf('class="card composer"'));
+  assert.match(html,/id="btnVoice"/);
+});

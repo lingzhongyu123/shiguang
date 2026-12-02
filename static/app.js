@@ -1,7 +1,19 @@
 "use strict";
 var SECTIONS = ["长期背景", "当前目标", "长期偏好", "进行中的项目", "经多次观察得到的模式", "近期变化"];
+var MOODS = [
+  { key: "低落", emoji: "😞" },
+  { key: "烦躁", emoji: "😣" },
+  { key: "平静", emoji: "😐" },
+  { key: "愉快", emoji: "🙂" },
+  { key: "兴奋", emoji: "😄" }
+];
+var MOOD_EMOJI = { "低落": "😞", "烦躁": "😣", "平静": "😐", "愉快": "🙂", "兴奋": "😄" };
 
-var state = { entries: [], pending: [], todos: [], goals: [], events: [], profile: { sections: {}, updated: "" } };
+var state = {
+  entries: [], pending: [], events: [],
+  profile: { sections: {}, updated: "" },
+  moods: {}, calMonth: "", calEntryCounts: {}, selectedDate: ""
+};
 var DEFAULT_HINT = "通常约 30–60 秒。原文保存后可以离开，稍后回来查看。";
 var _profileDirty = false;
 var _editingEntry = null;
@@ -250,12 +262,11 @@ $("btnRevisitNext").onclick = function () { loadRevisit(true); };
 /* ---- 刷新 ---- */
 function refreshAll() {
   refreshJobs();
-  api("GET", "/api/entries").then(function (es) { state.entries = es; renderLog(); }).catch(function () {});
+  api("GET", "/api/entries").then(function (es) { state.entries = es; renderLog(); renderCalendar(); }).catch(function () {});
   api("GET", "/api/pending").then(function (ps) { state.pending = ps; renderPending(); }).catch(function () {});
-  api("GET", "/api/todos").then(function (ts) { state.todos = ts; renderTodos(); }).catch(function () {});
   api("GET", "/api/profile").then(function (p) { state.profile = p; renderProfile(); }).catch(function () {});
-  api("GET", "/api/goals").then(function (gs) { state.goals = gs; renderGoals(); }).catch(function () {});
   api("GET", "/api/events").then(function (es) { state.events = es; renderEvents(); }).catch(function () {});
+  loadCalendar(state.calMonth || todayKey().slice(0, 7));
 }
 
 /* ---- 页签 ---- */
@@ -500,22 +511,34 @@ function entryTitle(e) {  // 折叠态的单行预览
 function renderLog() {
   if (_editingEntry !== null) return;
   var box = $("logList");
-  if (!state.entries.length && !_pendingNew) {
+  var sourceEntries = state.entries || [];
+  var visibleEntries = state.selectedDate
+    ? sourceEntries.filter(function (e) { return (e.date || "").slice(0, 10) === state.selectedDate; })
+    : sourceEntries;
+  if (!visibleEntries.length && !_pendingNew) {
+    if (state.selectedDate) {
+      box.innerHTML = '<div class="card empty">这一天（' + esc(state.selectedDate) + '）没有日志记录。<br>' +
+        '<button type="button" class="btn ghost small" id="btnLogShowAll" style="margin-top:10px">显示全部日志</button></div>';
+      var showAllBtn = $("btnLogShowAll");
+      if (showAllBtn) showAllBtn.onclick = function () { selectCalendarDate(""); };
+      return;
+    }
     box.innerHTML = '<div class="card empty">还没有归档的日志。<br>回「记录」页,说第一段吧。</div>';
     return;
   }
   // 按日期分组(entries 已按 id 倒序 → 日期天然从新到旧)
   var groups = [];
   var byDate = {};
-  state.entries.forEach(function (e) {
+  visibleEntries.forEach(function (e) {
     var k = (e.date || "").slice(0, 10) || "未注明日期";
     if (!byDate[k]) { byDate[k] = []; groups.push(k); }
     byDate[k].push(e);
   });
   groups.sort().reverse();
   if (_openDates === null) _openDates = {};
-  if (_jumpToNew && state.entries.length) {
-    var ne = state.entries.filter(function (e) { return e.id === _jumpToNew; })[0] || state.entries[0];
+  if (state.selectedDate) _openDates[state.selectedDate] = true;
+  if (_jumpToNew && sourceEntries.length) {
+    var ne = sourceEntries.filter(function (e) { return e.id === _jumpToNew; })[0] || sourceEntries[0];
     _openDates[(ne.date || "").slice(0, 10) || "未注明日期"] = true;
     _openEntries[ne.id] = true;
     _jumpToNew = false;
@@ -560,9 +583,16 @@ function renderLog() {
           if (!advice) return;
           var html = md(advice).replace(/\n/g, "<br>")
             .replace(/(^|<br>)((?:观察|建议|目的)[:：])/g, '$1<b>$2</b>');
-          card += '<li><div class="tx">' + html + '</div><button class="btn small ghost" data-todo="' + e.id + ":" + i + '">转为待办</button></li>';
+          card += '<li><div class="tx">' + html + '</div></li>';
         });
         card += "</ul>";
+      }
+      if (e.adviceRefs && e.adviceRefs.length) {
+        card += '<div class="advice-refs"><span class="hint">参考历史日志</span><div class="row">' +
+          e.adviceRefs.map(function (ref) {
+            var label = (ref.date ? esc(ref.date) + " " : "") + "日志 #" + esc(ref.id);
+            return '<button type="button" class="btn small ghost source-link" data-source="' + esc(ref.id) + '">' + label + "</button>";
+          }).join("") + "</div></div>";
       }
       if (e.understanding || hasAdvice) card += '</div>';
       card += '</div>';
@@ -633,21 +663,7 @@ function renderLog() {
       card.querySelectorAll(".ebody").forEach(function (x) { x.hidden = x.dataset.eb !== b.dataset.et; });
     };
   });
-  box.querySelectorAll("[data-todo]").forEach(function (b) {
-    b.onclick = function () {
-      var parts = b.dataset.todo.split(":");
-      var e = state.entries.filter(function (x) { return String(x.id) === parts[0]; })[0];
-      if (!e || !e.advice[+parts[1]]) return;
-      // 优先取"建议:"那行作为待办;没有则用整条
-      var lines = adviceText(e.advice[+parts[1]]).split("\n");
-      var sug = lines.filter(function (l) { return l.indexOf("建议:") === 0; })[0] || lines[0];
-      api("POST", "/api/todos", { text: sug.replace(/^建议:\s*/, ""), src_entry: e.id }).then(function () {
-        refreshAll();
-        toast("已加入行动事项");
-        switchPane("mem");
-      }).catch(function (err) { toast(err.message); });
-    };
-  });
+  bindSourceLinks(box);
   box.querySelectorAll("[data-copy], [data-copy-title]").forEach(function (b) {
     b.onclick = function () {
       var card = b.closest(".ecard");
@@ -752,92 +768,6 @@ function renderPending() {
   });
   bindSourceLinks(box);
 }
-
-/* ---- 待办 ---- */
-function renderTodos() {
-  var box = $("todoList");
-  if (!state.todos.length) {
-    box.innerHTML = '<div class="empty" style="padding:14px 6px">暂无待办。日志里的建议可以一键转为待办。</div>';
-    return;
-  }
-  box.innerHTML = state.todos.map(function (t) {
-    var h = '<div class="todo' + (t.done ? " done" : "") + '"><input type="checkbox" data-td="' + t.id + '"' + (t.done ? " checked" : "") + ">";
-    h += '<div class="tx">' + esc(t.text) + (t.due ? ' <span class="due">截止 ' + esc(t.due) + "</span>" : "") + "</div>";
-    h += '<button class="btn small ghost" data-tdel="' + t.id + '">✕</button></div>';
-    return h;
-  }).join("");
-  box.querySelectorAll("[data-td]").forEach(function (c) {
-    c.onchange = function () {
-      api("PATCH", "/api/todos/" + c.dataset.td, { done: c.checked }).then(function () {
-        refreshAll();
-      }).catch(function (err) { toast(err.message); });
-    };
-  });
-  box.querySelectorAll("[data-tdel]").forEach(function (b) {
-    b.onclick = function () {
-      api("DELETE", "/api/todos/" + b.dataset.tdel).then(function () { refreshAll(); })
-        .catch(function (err) { toast(err.message); });
-    };
-  });
-}
-$("btnTodoAdd").onclick = function () {
-  var t = $("todoNew").value.trim();
-  if (!t) { toast("先填写待办内容"); return; }
-  api("POST", "/api/todos", { text: t, due: $("todoDue").value }).then(function () {
-    $("todoNew").value = "";
-    refreshAll();
-  }).catch(function (err) { toast(err.message); });
-};
-$("todoNew").addEventListener("keydown", function (e) {
-  if (e.key === "Enter") $("btnTodoAdd").click();
-});
-
-/* ---- 目标 ---- */
-var GOAL_STATUS = { active: "进行中", paused: "暂停", done: "已完成", abandoned: "放弃" };
-function renderGoals() {
-  var box = $("goalList");
-  if (!state.goals.length) {
-    box.innerHTML = '<div class="empty" style="padding:14px 6px">还没有目标。添加后,AI 处理日志时会把内容和目标关联。</div>';
-    return;
-  }
-  box.innerHTML = state.goals.map(function (g) {
-    var h = '<div class="todo' + (g.status !== "active" ? " done" : "") + '">';
-    h += '<div class="tx"><b>' + esc(g.title) + "</b>";
-    if (g.deadline) h += ' <span class="due">截止 ' + esc(g.deadline) + "</span>";
-    if (g.status !== "active") h += ' <span class="chip">' + esc(GOAL_STATUS[g.status] || g.status) + "</span>";
-    if (g.status === "active" && g.daysIdle !== null && g.daysIdle >= 7)
-      h += '<div class="hint" style="color:#b4552d">⚠ 最近 ' + g.daysIdle + " 天没有与它相关的日志</div>";
-    h += "</div>";
-    if (g.status === "active")
-      h += '<button class="btn small ghost" data-gdone="' + g.id + '">完成</button>';
-    h += '<button class="btn small ghost" data-gdel="' + g.id + '">✕</button></div>';
-    return h;
-  }).join("");
-  box.querySelectorAll("[data-gdone]").forEach(function (b) {
-    b.onclick = function () {
-      api("PATCH", "/api/goals/" + b.dataset.gdone, { status: "done" }).then(function () { refreshAll(); })
-        .catch(function (err) { toast(err.message); });
-    };
-  });
-  box.querySelectorAll("[data-gdel]").forEach(function (b) {
-    b.onclick = function () {
-      if (!confirm("删除这个目标?")) return;
-      api("DELETE", "/api/goals/" + b.dataset.gdel).then(function () { refreshAll(); })
-        .catch(function (err) { toast(err.message); });
-    };
-  });
-}
-$("btnGoalAdd").onclick = function () {
-  var t = $("goalNew").value.trim();
-  if (!t) { toast("先填写目标内容"); return; }
-  api("POST", "/api/goals", { title: t, deadline: $("goalDue").value }).then(function () {
-    $("goalNew").value = "";
-    refreshAll();
-  }).catch(function (err) { toast(err.message); });
-};
-$("goalNew").addEventListener("keydown", function (e) {
-  if (e.key === "Enter") $("btnGoalAdd").click();
-});
 
 /* ---- 事件时间线 ---- */
 var EV_LABEL = { research: "科研", study: "学习", life: "生活", decision: "决定", relation: "人际" };
@@ -944,7 +874,9 @@ $("fileImport").onchange = function (e) {
       .then(function (r2) {
         if (!r2.ok) throw new Error(r2.d.error || r2.d.detail || "导入失败");
         refreshAll();
-        toast("已导入 " + r2.d.entries + " 条日志、" + r2.d.pending + " 条记忆、" + r2.d.todos + " 条待办");
+        var msg = "已导入 " + r2.d.entries + " 条日志、" + r2.d.pending + " 条记忆、" + r2.d.todos + " 条待办";
+        if (r2.d.moods) msg += "、" + r2.d.moods + " 条心情";
+        toast(msg);
       })
       .catch(function (err) { toast(err.message); });
   };
@@ -958,21 +890,28 @@ function newSubmissionId() {
   return Array.from(bytes).map(function (n) { return ('0' + n.toString(16)).slice(-2); }).join('');
 }
 
+function openEntryById(eid) {
+  if (_editingEntry !== null) { toast("请先保存或取消正在编辑的正文"); return; }
+  api("GET", "/api/entries/" + encodeURIComponent(eid)).then(function (entry) {
+    if (!state.entries.some(function (e) { return e.id === entry.id; })) state.entries.push(entry);
+    var entryDate = (entry.date || "").slice(0, 10);
+    if (state.selectedDate && state.selectedDate !== entryDate) {
+      state.selectedDate = "";
+      renderCalendar();
+    }
+    _openDates = _openDates || {};
+    _openDates[entryDate || "未注明日期"] = true;
+    _openEntries[entry.id] = true;
+    _activeTab[entry.id] = "整理";
+    renderLog(); switchPane("log");
+    var el = document.querySelector('.ecard[data-eid="' + entry.id + '"]');
+    if (el) el.scrollIntoView({ block: "start" });
+  }).catch(function (e) { toast(e.message); });
+}
+
 function bindSourceLinks(box) {
-  box.querySelectorAll('[data-source]').forEach(function (b) {
-    b.onclick = function () {
-      if (_editingEntry !== null) { toast('请先保存或取消正在编辑的正文'); return; }
-      api('GET', '/api/entries/' + b.dataset.source).then(function (entry) {
-        if (!state.entries.some(function (e) { return e.id === entry.id; })) state.entries.push(entry);
-        _openDates = _openDates || {};
-        _openDates[entry.date.slice(0, 10)] = true;
-        _openEntries[entry.id] = true;
-        _activeTab[entry.id] = '整理';
-        renderLog(); switchPane('log');
-        var el = document.querySelector('.ecard[data-eid="' + entry.id + '"]');
-        if (el) el.scrollIntoView({block: 'start'});
-      }).catch(function (e) { toast(e.message); });
-    };
+  box.querySelectorAll("[data-source]").forEach(function (b) {
+    b.onclick = function () { openEntryById(b.dataset.source); };
   });
 }
 
@@ -1102,3 +1041,401 @@ $('fileNoteImport').onchange = function (event) {
   };
   reader.readAsArrayBuffer(file);
 };
+
+/* ---- 紧凑情绪月历 ---- */
+function shiftMonth(monthStr, delta) {
+  var m = /^(\d{4})-(\d{2})$/.exec(monthStr || todayKey().slice(0, 7));
+  var y = m ? +m[1] : new Date().getFullYear();
+  var mo = m ? +m[2] - 1 + delta : new Date().getMonth() + delta;
+  var d = new Date(y, mo, 1);
+  return d.getFullYear() + "-" + ("0" + (d.getMonth() + 1)).slice(-2);
+}
+
+function buildCalendarCells(monthStr) {
+  var m = /^(\d{4})-(\d{2})$/.exec(monthStr || todayKey().slice(0, 7));
+  var y = m ? +m[1] : new Date().getFullYear();
+  var mo = m ? +m[2] : (new Date().getMonth() + 1);
+  var first = new Date(y, mo - 1, 1);
+  var leadingBlanks = (first.getDay() + 6) % 7; // 周一为每周第一天
+  var totalDays = new Date(y, mo, 0).getDate();
+  var days = [];
+  for (var i = 1; i <= totalDays; i++) {
+    days.push(y + "-" + ("0" + mo).slice(-2) + "-" + ("0" + i).slice(-2));
+  }
+  return { year: y, month: mo, leadingBlanks: leadingBlanks, days: days };
+}
+
+function loadCalendar(monthStr) {
+  var target = monthStr || state.calMonth || todayKey().slice(0, 7);
+  state.calMonth = target;
+  renderCalendar();
+  return api("GET", "/api/calendar?month=" + encodeURIComponent(target)).then(function (data) {
+    state.calMonth = data.month || target;
+    state.calEntryCounts = data.entryCounts || {};
+    var incomingMoods = data.moods || {};
+    Object.keys(state.moods).forEach(function (k) {
+      if (k.slice(0, 7) === state.calMonth && !incomingMoods[k]) delete state.moods[k];
+    });
+    Object.keys(incomingMoods).forEach(function (k) { state.moods[k] = incomingMoods[k]; });
+    renderCalendar();
+  }).catch(function () {});
+}
+
+function selectCalendarDate(dateStr) {
+  state.selectedDate = (state.selectedDate === dateStr) ? "" : (dateStr || "");
+  renderCalendar();
+  renderLog();
+  if (state.selectedDate) {
+    api("GET", "/api/entries?date=" + encodeURIComponent(state.selectedDate)).then(function (dayEntries) {
+      if (!Array.isArray(dayEntries)) return;
+      var byId = {};
+      state.entries.forEach(function (e) { byId[e.id] = true; });
+      var added = false;
+      dayEntries.forEach(function (e) {
+        if (!byId[e.id]) { state.entries.push(e); added = true; }
+      });
+      if (added) renderLog();
+    }).catch(function () {});
+  }
+}
+
+function saveMood(dateStr, mood) {
+  var current = state.moods[dateStr] || "";
+  var clear = !mood || mood === current;
+  var req = clear
+    ? api("DELETE", "/api/moods/" + encodeURIComponent(dateStr))
+    : api("PUT", "/api/moods/" + encodeURIComponent(dateStr), { mood: mood });
+  return req.then(function (res) {
+    if (res.mood) state.moods[dateStr] = res.mood;
+    else delete state.moods[dateStr];
+    renderCalendar();
+    toast(res.mood ? ("已记录心情：" + (MOOD_EMOJI[res.mood] || "") + " " + res.mood) : "已清除心情");
+  }).catch(function (e) { toast(e.message); });
+}
+
+function renderCalendar() {
+  var monthStr = state.calMonth || todayKey().slice(0, 7);
+  var info = buildCalendarCells(monthStr);
+  $("calMonthLabel").textContent = info.year + "年" + info.month + "月";
+  $("btnCalAll").hidden = !state.selectedDate;
+  var entryDateSet = {};
+  Object.keys(state.calEntryCounts || {}).forEach(function (d) {
+    if (state.calEntryCounts[d] > 0) entryDateSet[d] = true;
+  });
+  (state.entries || []).forEach(function (e) {
+    var d = (e.date || "").slice(0, 10);
+    if (d) entryDateSet[d] = true;
+  });
+  var today = todayKey();
+  var html = "";
+  for (var b = 0; b < info.leadingBlanks; b++) html += '<div class="cal-pad" aria-hidden="true"></div>';
+  info.days.forEach(function (d) {
+    var dayNum = +d.slice(8, 10);
+    var mood = state.moods[d] || "";
+    var emoji = mood ? (MOOD_EMOJI[mood] || "") : "";
+    var hasEntry = !!entryDateSet[d];
+    var cls = "cal-day" + (d === today ? " today" : "") + (d === state.selectedDate ? " selected" : "");
+    var aria = d + (mood ? " 心情:" + mood : " 未记录心情") + (hasEntry ? " 有日志" : "");
+    html += '<button type="button" class="' + cls + '" data-cal-date="' + esc(d) + '" aria-label="' + esc(aria) + '">' +
+      '<span class="cal-num">' + dayNum + "</span>" +
+      '<span class="cal-emoji">' + (emoji ? esc(emoji) : "&nbsp;") + "</span>" +
+      (hasEntry ? '<span class="cal-dot" aria-hidden="true"></span>' : "") +
+      "</button>";
+  });
+  var grid = $("calGrid");
+  grid.innerHTML = html;
+  grid.querySelectorAll("[data-cal-date]").forEach(function (btn) {
+    btn.onclick = function () { selectCalendarDate(btn.dataset.calDate); };
+  });
+
+  var targetDate = state.selectedDate || today;
+  var activeMood = state.moods[targetDate] || "";
+  $("calSelectedLabel").textContent = (state.selectedDate ? fmtDate(targetDate) : ("今天 · " + fmtDate(targetDate))) +
+    " 心情" + (activeMood ? "：" + (MOOD_EMOJI[activeMood] || "") + " " + activeMood : "（未填）");
+  $("btnMoodClear").hidden = !activeMood;
+  document.querySelectorAll(".mood-btn").forEach(function (btn) {
+    var isMatch = btn.dataset.mood === activeMood;
+    if (btn.classList && btn.classList.toggle) btn.classList.toggle("active", isMatch);
+    btn.onclick = function () { saveMood(targetDate, btn.dataset.mood); };
+  });
+  $("btnMoodClear").onclick = function () { saveMood(targetDate, ""); };
+}
+
+$("btnCalPrev").onclick = function () { loadCalendar(shiftMonth(state.calMonth || todayKey().slice(0, 7), -1)); };
+$("btnCalNext").onclick = function () { loadCalendar(shiftMonth(state.calMonth || todayKey().slice(0, 7), 1)); };
+$("btnCalToday").onclick = function () {
+  var t = todayKey();
+  state.selectedDate = t;
+  loadCalendar(t.slice(0, 7));
+  renderLog();
+};
+$("btnCalAll").onclick = function () { selectCalendarDate(""); };
+
+/* ---- 服务端历史检索 ---- */
+function highlightEscaped(text, words) {
+  var raw = String(text == null ? "" : text);
+  var terms = (words || []).filter(Boolean);
+  if (!terms.length) return esc(raw);
+  var low = raw.toLowerCase();
+  var ranges = [];
+  terms.forEach(function (w) {
+    var needle = w.toLowerCase();
+    if (!needle) return;
+    var pos = 0;
+    while (pos < low.length) {
+      var idx = low.indexOf(needle, pos);
+      if (idx < 0) break;
+      ranges.push([idx, idx + needle.length]);
+      pos = idx + needle.length;
+    }
+  });
+  if (!ranges.length) return esc(raw);
+  ranges.sort(function (a, b) { return a[0] - b[0] || b[1] - a[1]; });
+  var merged = [ranges[0]];
+  for (var i = 1; i < ranges.length; i++) {
+    var prev = merged[merged.length - 1];
+    if (ranges[i][0] <= prev[1]) prev[1] = Math.max(prev[1], ranges[i][1]);
+    else merged.push(ranges[i]);
+  }
+  var out = "";
+  var cursor = 0;
+  merged.forEach(function (r) {
+    if (r[0] > cursor) out += esc(raw.slice(cursor, r[0]));
+    out += "<mark>" + esc(raw.slice(r[0], r[1])) + "</mark>";
+    cursor = r[1];
+  });
+  if (cursor < raw.length) out += esc(raw.slice(cursor));
+  return out;
+}
+
+function runSearch(page) {
+  var q = ($("searchQuery").value || "").trim();
+  var start = ($("searchStart").value || "").trim();
+  var end = ($("searchEnd").value || "").trim();
+  if (!q && !start && !end) { toast("请输入关键词或选择日期范围"); return; }
+  var params = [
+    "q=" + encodeURIComponent(q),
+    "start=" + encodeURIComponent(start),
+    "end=" + encodeURIComponent(end),
+    "page=" + encodeURIComponent(page || 1),
+    "page_size=10"
+  ].join("&");
+  $("btnSearchClear").hidden = false;
+  var box = $("searchResults");
+  box.hidden = false;
+  box.innerHTML = '<p class="hint">正在检索全部历史日志…</p>';
+  return api("GET", "/api/entries/search?" + params).then(function (res) {
+    var items = res.items || [];
+    if (!items.length) {
+      box.innerHTML = '<p class="hint" style="margin:8px 0 0">没有找到匹配的日志。</p>';
+      return;
+    }
+    var totalPages = Math.max(1, Math.ceil((res.total || 0) / (res.pageSize || 10)));
+    var h = '<p class="hint" style="margin:8px 0 4px">共找到 ' + esc(res.total) + " 条日志</p>";
+    h += items.map(function (it) {
+      return '<div class="search-item">' +
+        '<div class="row" style="justify-content:space-between;align-items:center">' +
+        '<div><span class="edate">' + esc(it.date) + "</span> <b>" + esc(it.title) + "</b>" +
+        (it.mode ? ' <span class="chip">' + esc(it.mode) + "</span>" : "") + "</div>" +
+        '<button type="button" class="btn ghost small source-link" data-source="' + esc(it.id) + '">查看原文</button></div>' +
+        '<div class="search-snippet">' + highlightEscaped(it.snippet, res.words) + "</div></div>";
+    }).join("");
+    if (totalPages > 1) {
+      h += '<div class="search-pager">' +
+        '<button type="button" class="btn ghost small" data-search-page="' + (res.page - 1) + '"' + (res.page <= 1 ? " disabled" : "") + ">上一页</button>" +
+        '<span class="hint">第 ' + esc(res.page) + " / " + esc(totalPages) + " 页</span>" +
+        '<button type="button" class="btn ghost small" data-search-page="' + (res.page + 1) + '"' + (!res.hasMore ? " disabled" : "") + ">下一页</button></div>";
+    }
+    box.innerHTML = h;
+    bindSourceLinks(box);
+    box.querySelectorAll("[data-search-page]").forEach(function (b) {
+      b.onclick = function () { runSearch(+b.dataset.searchPage); };
+    });
+  }).catch(function (e) {
+    box.innerHTML = '<p class="hint" style="margin:8px 0 0">' + esc(e.message) + "</p>";
+  });
+}
+
+$("btnSearch").onclick = function () { runSearch(1); };
+$("searchQuery").addEventListener("keydown", function (e) {
+  if (e.key === "Enter") runSearch(1);
+});
+$("btnSearchClear").onclick = function () {
+  $("searchQuery").value = "";
+  $("searchStart").value = "";
+  $("searchEnd").value = "";
+  $("btnSearchClear").hidden = true;
+  $("searchResults").hidden = true;
+  $("searchResults").innerHTML = "";
+};
+
+/* ---- 问问我的日志 ---- */
+function shiftDateDays(baseDateStr, deltaDays) {
+  var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(baseDateStr || todayKey());
+  var d = m ? new Date(+m[1], +m[2] - 1, +m[3]) : new Date();
+  d.setDate(d.getDate() + deltaDays);
+  return d.getFullYear() + "-" + ("0" + (d.getMonth() + 1)).slice(-2) + "-" + ("0" + d.getDate()).slice(-2);
+}
+
+function computeAskRange(preset, customStart, customEnd, refDate) {
+  var end = refDate || todayKey();
+  if (preset === "7d") return { start: shiftDateDays(end, -6), end: end };
+  if (preset === "30d") return { start: shiftDateDays(end, -29), end: end };
+  if (preset === "90d") return { start: shiftDateDays(end, -89), end: end };
+  if (preset === "custom") return { start: (customStart || "").trim(), end: (customEnd || "").trim() };
+  return { start: "", end: "" };
+}
+
+function renderCitationButtons(ids, byId) {
+  if (!ids || !ids.length) return "";
+  return '<span class="ask-cites">' + ids.map(function (id) {
+    var info = byId[id] || {};
+    var label = (info.date ? esc(info.date) + " " : "") + "#" + esc(id);
+    return '<button type="button" class="btn ghost small source-link" data-source="' + esc(id) + '">' + label + "</button>";
+  }).join("") + "</span>";
+}
+
+function renderAskResult(res) {
+  var box = $("askResult");
+  box.hidden = false;
+  var cov = res.coverage || {};
+  var byId = {};
+  (res.sources || []).forEach(function (s) { byId[s.id] = s; });
+  var scope = (cov.start || "最早") + " 至 " + (cov.end || "最新");
+  var modeLabel = cov.mode === "empty" ? "无记录" : (cov.mode === "full" ? "完整覆盖" : "按相关性与时间抽样覆盖");
+  var h = '<div class="ask-coverage">检索范围：' + esc(scope) +
+    " · 已核对 " + esc(cov.examinedCount || 0) + " / " + esc(cov.totalInRange || 0) +
+    " 篇日志（" + esc(modeLabel) + "）</div>";
+
+  h += '<div class="ask-section"><h4>回答</h4><div class="ask-claim">' +
+    esc(res.answer || "未找到足够依据回答该问题。").replace(/\n/g, "<br>") + "</div></div>";
+
+  if (res.facts && res.facts.length) {
+    h += '<div class="ask-section"><h4>明确事实（日志原文依据）</h4>';
+    res.facts.forEach(function (f) {
+      h += '<div class="ask-claim">· ' + esc(f.text) + renderCitationButtons(f.entryIds, byId) + "</div>";
+    });
+    h += "</div>";
+  }
+
+  if (res.interpretations && res.interpretations.length) {
+    h += '<div class="ask-section"><h4>试探性解读（供参考）</h4>';
+    res.interpretations.forEach(function (it) {
+      h += '<div class="ask-claim">· ' + esc(it.text) + renderCitationButtons(it.entryIds, byId) + "</div>";
+    });
+    h += "</div>";
+  }
+
+  if (res.limitations) {
+    h += '<div class="ask-section"><h4>局限与说明</h4><p class="hint" style="margin:0">' + esc(res.limitations) + "</p></div>";
+  }
+
+  if (res.sources && res.sources.length) {
+    h += '<div class="ask-section"><h4>引用日志</h4><div class="row">' +
+      res.sources.map(function (s) {
+        var label = (s.date ? esc(s.date) + " " : "") + "日志 #" + esc(s.id) + (s.title ? " · " + esc(s.title) : "");
+        return '<button type="button" class="btn ghost small source-link" data-source="' + esc(s.id) + '">' + label + "</button>";
+      }).join("") + "</div></div>";
+  }
+
+  box.innerHTML = h;
+  bindSourceLinks(box);
+}
+
+$("askRange").addEventListener("change", function () {
+  $("askCustomDates").hidden = ($("askRange").value !== "custom");
+});
+
+$("btnAsk").onclick = function () {
+  var q = ($("askQuestion").value || "").trim();
+  if (!q) { toast("请先输入想问日志的问题"); return; }
+  var rng = computeAskRange($("askRange").value, $("askStart").value, $("askEnd").value);
+  var btn = $("btnAsk");
+  var errBox = $("askError");
+  errBox.hidden = true;
+  errBox.textContent = "";
+  btn.disabled = true;
+  $("askStatus").textContent = "正在检索相关日志并整理回答…";
+  api("POST", "/api/ask", { question: q, start: rng.start, end: rng.end }).then(function (res) {
+    $("askStatus").textContent = "";
+    renderAskResult(res);
+  }).catch(function (e) {
+    $("askStatus").textContent = "";
+    errBox.hidden = false;
+    errBox.textContent = e.message || "提问失败或响应超时，请稍后重试。";
+  }).finally(function () { btn.disabled = false; });
+};
+
+/* ---- 语音输入（便捷入口） ---- */
+(function setupVoiceInput() {
+  var btn = $("btnVoice");
+  var statusEl = $("voiceStatus");
+  var rec = null;
+  var listening = false;
+  var baseValue = "";
+  var committed = "";
+
+  function setStatus(msg) {
+    statusEl.textContent = msg || "";
+    statusEl.hidden = !msg;
+  }
+
+  btn.onclick = function () {
+    var SR = typeof window !== "undefined" && (window.SpeechRecognition || window.webkitSpeechRecognition);
+    if (!SR) {
+      $("inRaw").focus();
+      setStatus("当前浏览器不支持网页实时转写，可直接点键盘麦克风语音输入，或导入备忘录 TXT。");
+      toast("请直接点手机键盘上的麦克风图标语音输入");
+      return;
+    }
+    if (listening && rec) {
+      rec.stop();
+      return;
+    }
+    rec = new SR();
+    rec.lang = "zh-CN";
+    rec.continuous = true;
+    rec.interimResults = true;
+    baseValue = $("inRaw").value;
+    committed = "";
+    listening = true;
+    btn.textContent = "⏹ 停止语音";
+    if (btn.classList && btn.classList.add) btn.classList.add("voice-active");
+    setStatus("正在聆听中文口述，可随时点击停止…");
+
+    rec.onresult = function (event) {
+      var interim = "";
+      committed = "";
+      for (var i = 0; i < event.results.length; i++) {
+        var r = event.results[i];
+        if (r.isFinal) committed += r[0].transcript;
+        else interim += r[0].transcript;
+      }
+      var sep = baseValue && !/[\s\n]$/.test(baseValue) ? "\n" : "";
+      $("inRaw").value = baseValue + (committed || interim ? sep + committed + interim : "");
+      saveDraft();
+    };
+    rec.onerror = function (event) {
+      var code = event && event.error;
+      if (code === "not-allowed" || code === "service-not-allowed") {
+        setStatus("未获得麦克风权限，也可直接使用手机键盘自带语音输入。");
+      } else if (code !== "aborted") {
+        setStatus("语音识别中断（" + (code || "未知") + "），已保留当前文字。");
+      }
+    };
+    rec.onend = function () {
+      listening = false;
+      btn.textContent = "🎙 语音输入";
+      if (btn.classList && btn.classList.remove) btn.classList.remove("voice-active");
+      saveDraft();
+      if (committed) setStatus("语音转写已加入草稿，可继续补充或提交处理。");
+    };
+    try { rec.start(); } catch (e) {
+      listening = false;
+      btn.textContent = "🎙 语音输入";
+      setStatus("无法启动语音识别，请直接使用键盘语音或导入备忘录。");
+    }
+  };
+})();
+
+renderCalendar();

@@ -1,6 +1,7 @@
 """Markdown / JSON 备份导出。"""
 import json
 
+from .config import MOOD_EMOJI
 from .parser import SECTIONS
 
 
@@ -30,6 +31,9 @@ def to_markdown(data):
     L += (["- [%s][%s|%d] %s%s" % (ev["date"] or "", ev["type"], ev["importance"],
                                     ev["title"], " — " + ev["description"] if ev["description"] else "")
            for ev in data.get("events", [])] or ["(无)"])
+    L += ["", "## 每日心情", ""]
+    L += (["- %s %s %s" % (m["date"], MOOD_EMOJI.get(m["mood"], ""), m["mood"])
+           for m in data.get("moods", [])] or ["(无)"])
     L += ["", "## 日志全文", ""]
     for e in rows:
         L.append("### " + e["date"] + (" " + e["mode"] if e["mode"] else ""))
@@ -44,6 +48,8 @@ def to_markdown(data):
             L += ["**内容提炼**", e["summary"], ""]
         if e["advice"]:
             L += ["**观察与建议**"] + ["- " + a.replace("\n", "\n  ") for a in e["advice"]] + [""]
+        if e.get("adviceRefs"):
+            L += ["**参考历史日志**"] + ["- %s (日志 #%s)" % (r.get("date", ""), r.get("id", "")) for r in e["adviceRefs"]] + [""]
         if e.get("takeaway"):
             L += ["**一句话总结**", ">" + e["takeaway"], ""]
         if e["profileDelta"]:
@@ -62,6 +68,7 @@ def to_json(data):
         "todos": data["todos"],
         "goals": data.get("goals", []),
         "events": data.get("events", []),
+        "moods": data.get("moods", []),
         "entries": data["rows"],
         "unfinishedJobs": data.get("unfinishedJobs", []),
     }, ensure_ascii=False, indent=2)

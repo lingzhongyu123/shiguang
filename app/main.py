@@ -305,6 +305,25 @@ def _process(jid, body, attempt=0):
                                    body.raw.strip(), date, body.mode,
                                    period_entries=period_entries,
                                    period_range=dates.period_window(body.mode, date) if period_entries is not None else None)
+    allowed_entries = {}
+    for e in recent:
+        if e.get("id") is not None:
+            eid = int(e["id"])
+            title = (e.get("polished") or e.get("raw") or "").strip().split("\n")[0][:50]
+            allowed_entries[eid] = {"id": eid, "date": e.get("date") or "", "title": title}
+    for r in related:
+        if r.get("source_type") == "entry" and r.get("source_id") is not None:
+            eid = int(r["source_id"])
+            if eid not in allowed_entries:
+                title = (r.get("content") or "").strip().split("\n")[0][:50]
+                allowed_entries[eid] = {"id": eid, "date": r.get("date") or "", "title": title}
+    if period_entries:
+        for pe in period_entries:
+            if pe.get("id") is not None:
+                eid = int(pe["id"])
+                if eid not in allowed_entries:
+                    title = (pe.get("text") or "").strip().split("\n")[0][:50]
+                    allowed_entries[eid] = {"id": eid, "date": pe.get("date") or "", "title": title}
     deep = body.mode in llm.DEEP_MODES
     _job_update(jid, stage="generating", attempt=attempt)
     last_preview = [0.0, '']
@@ -322,6 +341,7 @@ def _process(jid, body, attempt=0):
     reply = llm.call_glm(prompt, deep=deep, on_preview=save_preview, mode=body.mode)  # LLMError 由 _run_process 记入 jobs
     _job_update(jid, stage="saving", attempt=attempt)
     parsed = parser.parse_json_result(reply, body.raw, date, body.mode)
+    parser.verify_advice_refs(parsed, allowed_entries)
 
     # ② 入库:entry + 待审核记忆 + 事件,同一事务;向量入库在事务提交后单独尝试
     with db.db() as conn:
@@ -332,12 +352,13 @@ def _process(jid, body, attempt=0):
             if not job or job['status'] != 'running' or job['attempt'] != attempt:
                 return None
             cur.execute(
-                "INSERT INTO entries(date,mode,raw,polished,summary,understanding,growth,takeaway,advice,mempack,profile_delta,evidence,llm_reply,prompt_version,model)"
-                " VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *",
+                "INSERT INTO entries(date,mode,raw,polished,summary,understanding,growth,takeaway,advice,advice_refs,mempack,profile_delta,evidence,llm_reply,prompt_version,model)"
+                " VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *",
                 (parsed["date"], parsed["mode"], parsed["raw"], parsed["polished"],
                  parsed["summary"], parsed.get("understanding", ""),
                  parsed.get("growth", ""), parsed.get("takeaway", ""),
                  json.dumps(parsed["advice"], ensure_ascii=False),
+                 json.dumps(parsed.get("adviceRefs", []), ensure_ascii=False),
                  json.dumps([m["text"] for m in parsed["memories"]], ensure_ascii=False),
                  parsed["profileDelta"], parsed["evi"], reply,
                  llm.PROMPT_VERSION, llm.model_for(deep)))
@@ -381,14 +402,25 @@ def _process(jid, body, attempt=0):
 
 # ---------- entries ----------
 
-def _entries_with_events(conn, limit=500):
+def _entries_with_events(conn, limit=500, exact_date=""):
     """limit=None 时不截断(备份导出必须全量)。"""
     with conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cur:
-        cur.execute("SELECT * FROM entries ORDER BY id DESC" +
-                    (" LIMIT %d" % limit if limit else ""))
+        if exact_date:
+            cur.execute("SELECT * FROM entries WHERE date=%s ORDER BY id DESC", (exact_date,))
+        else:
+            cur.execute("SELECT * FROM entries ORDER BY id DESC" +
+                        (" LIMIT %d" % limit if limit else ""))
         entries = [db.entry_to_dict(r) for r in cur.fetchall()]
-        cur.execute("SELECT * FROM events ORDER BY importance DESC, id")
-        events = [db.event_to_dict(r) for r in cur.fetchall()]
+        if exact_date:
+            eids = [e["id"] for e in entries]
+            if eids:
+                cur.execute("SELECT * FROM events WHERE source_entry = ANY(%s) ORDER BY importance DESC, id", (eids,))
+                events = [db.event_to_dict(r) for r in cur.fetchall()]
+            else:
+                events = []
+        else:
+            cur.execute("SELECT * FROM events ORDER BY importance DESC, id")
+            events = [db.event_to_dict(r) for r in cur.fetchall()]
     by_src = {}
     for ev in events:
         by_src.setdefault(ev["src"], []).append(ev)
@@ -397,10 +429,125 @@ def _entries_with_events(conn, limit=500):
     return entries
 
 
+def _valid_month(value):
+    if not isinstance(value, str) or not re.fullmatch(r"\d{4}-\d{2}", value):
+        return ""
+    return value if dates.valid_date(value + "-01") else ""
+
+
+def _excerpt_around_words(text, words, radius=65):
+    text = re.sub(r"\s+", " ", (text or "").strip())
+    if not text:
+        return ""
+    if not words:
+        return text[:150] + ("…" if len(text) > 150 else "")
+    low = text.lower()
+    positions = [low.find(w.lower()) for w in words]
+    positions = [p for p in positions if p >= 0]
+    if not positions:
+        return ""
+    pos = min(positions)
+    start = max(0, pos - radius)
+    end = min(len(text), pos + radius + 40)
+    prefix = "…" if start > 0 else ""
+    suffix = "…" if end < len(text) else ""
+    return prefix + text[start:end].strip() + suffix
+
+
+def _build_search_snippet(raw, polished, words):
+    polished_low = (polished or "").lower()
+    raw_low = (raw or "").lower()
+    in_polished = bool(words) and any(w.lower() in polished_low for w in words)
+    in_raw = bool(words) and any(w.lower() in raw_low for w in words)
+    if not words:
+        snippet = _excerpt_around_words(polished or raw, [])
+        return snippet, "polished" if polished else "raw"
+    p_snip = _excerpt_around_words(polished, words) if in_polished else ""
+    r_snip = _excerpt_around_words(raw, words) if in_raw else ""
+    missing_from_polished = [w for w in words if w.lower() not in polished_low]
+    if p_snip and not missing_from_polished:
+        return p_snip, "both" if in_raw else "polished"
+    if p_snip and r_snip:
+        return p_snip + " | 原文: " + r_snip, "both"
+    if r_snip:
+        return r_snip, "raw"
+    return p_snip or _excerpt_around_words(polished or raw, []), "polished"
+
+
 @app.get("/api/entries", dependencies=[Depends(auth.require_login)])
-def list_entries():
+def list_entries(date: str = ""):
+    if date:
+        valid = dates.valid_date(date)
+        if not valid:
+            raise HTTPException(status_code=400, detail="日期须为 YYYY-MM-DD")
+        with db.db() as conn:
+            return _entries_with_events(conn, exact_date=valid)
     with db.db() as conn:
         return _entries_with_events(conn)
+
+
+@app.get("/api/entries/search", dependencies=[Depends(auth.require_login)])
+def search_entries(q: str = "", start: str = "", end: str = "", page: int = 1, page_size: int = 20):
+    start = start.strip()
+    end = end.strip()
+    if start and not dates.valid_date(start):
+        raise HTTPException(status_code=400, detail="起始日期须为 YYYY-MM-DD")
+    if end and not dates.valid_date(end):
+        raise HTTPException(status_code=400, detail="结束日期须为 YYYY-MM-DD")
+    if start and end and start > end:
+        raise HTTPException(status_code=400, detail="起始日期不能晚于结束日期")
+    page = max(1, page)
+    page_size = max(1, min(50, page_size))
+    words = list(dict.fromkeys(w for w in q.strip().split() if w))
+
+    conds = []
+    params = []
+    if start:
+        conds.append("date >= %s")
+        params.append(start)
+    if end:
+        conds.append("date <= %s")
+        params.append(end)
+    for w in words:
+        conds.append("(STRPOS(LOWER(COALESCE(raw,'')), LOWER(%s)) > 0 OR STRPOS(LOWER(COALESCE(polished,'')), LOWER(%s)) > 0)")
+        params.extend([w, w])
+    where = ("WHERE " + " AND ".join(conds)) if conds else ""
+    offset = (page - 1) * page_size
+
+    with db.db() as conn:
+        with conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cur:
+            cur.execute("SELECT COUNT(*) FROM entries " + where, params)
+            total = int(cur.fetchone()[0])
+            cur.execute(
+                "SELECT id, date, mode, raw, polished, summary, created_at FROM entries "
+                + where + " ORDER BY date DESC, id DESC LIMIT %s OFFSET %s",
+                params + [page_size, offset],
+            )
+            rows = cur.fetchall()
+
+    items = []
+    for r in rows:
+        raw = r["raw"] or ""
+        polished = r["polished"] or ""
+        first_line = (polished or raw or r["summary"] or "").strip().split("\n")[0]
+        title = re.sub(r"^#{1,6}\s+", "", first_line).strip()[:80] or "(无标题)"
+        snippet, match_in = _build_search_snippet(raw, polished, words)
+        items.append({
+            "id": r["id"],
+            "date": r["date"] or "",
+            "mode": r["mode"] or "",
+            "title": title,
+            "snippet": snippet,
+            "matchIn": match_in,
+        })
+    return {
+        "items": items,
+        "total": total,
+        "page": page,
+        "pageSize": page_size,
+        "hasMore": offset + len(items) < total,
+        "words": words,
+    }
 
 
 @app.get("/api/memory-revisit", dependencies=[Depends(auth.require_login)])
@@ -808,6 +955,250 @@ def put_profile(body: ProfileBody):
     return {"ok": True}
 
 
+# ---------- moods & calendar ----------
+
+class MoodBody(BaseModel):
+    mood: str | None = None
+
+
+@app.get("/api/moods", dependencies=[Depends(auth.require_login)])
+def list_moods(month: str = ""):
+    if month:
+        month = _valid_month(month.strip())
+        if not month:
+            raise HTTPException(status_code=400, detail="月份须为 YYYY-MM")
+    with db.db() as conn:
+        with conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cur:
+            if month:
+                cur.execute("SELECT date, mood, updated_at FROM daily_moods WHERE date LIKE %s ORDER BY date DESC",
+                            (month + "-%",))
+            else:
+                cur.execute("SELECT date, mood, updated_at FROM daily_moods ORDER BY date DESC")
+            items = [db.mood_to_dict(r) for r in cur.fetchall()]
+    return {"items": items, "byDate": {m["date"]: m["mood"] for m in items}}
+
+
+@app.put("/api/moods/{date_str}", dependencies=[Depends(auth.require_login)])
+def set_mood(date_str: str, body: MoodBody):
+    valid = dates.valid_date(date_str)
+    if not valid:
+        raise HTTPException(status_code=400, detail="日期须为 YYYY-MM-DD")
+    mood = (body.mood or "").strip()
+    if not mood:
+        with db.db() as conn:
+            with conn.cursor() as cur:
+                cur.execute("DELETE FROM daily_moods WHERE date=%s", (valid,))
+        return {"ok": True, "date": valid, "mood": None}
+    if mood not in config.MOOD_LABELS:
+        raise HTTPException(status_code=400, detail="不支持的心情选项")
+    with db.db() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO daily_moods(date, mood, updated_at)"
+                " VALUES(%s, %s, to_char(now() AT TIME ZONE 'Asia/Shanghai', 'YYYY-MM-DD HH24:MI:SS'))"
+                " ON CONFLICT (date) DO UPDATE SET mood=EXCLUDED.mood, updated_at=EXCLUDED.updated_at",
+                (valid, mood),
+            )
+    return {"ok": True, "date": valid, "mood": mood}
+
+
+@app.delete("/api/moods/{date_str}", dependencies=[Depends(auth.require_login)])
+def clear_mood(date_str: str):
+    valid = dates.valid_date(date_str)
+    if not valid:
+        raise HTTPException(status_code=400, detail="日期须为 YYYY-MM-DD")
+    with db.db() as conn:
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM daily_moods WHERE date=%s", (valid,))
+    return {"ok": True, "date": valid, "mood": None}
+
+
+@app.get("/api/calendar", dependencies=[Depends(auth.require_login)])
+def get_calendar(month: str = ""):
+    target = _valid_month(month.strip()) if month else dates.today()[:7]
+    if not target:
+        raise HTTPException(status_code=400, detail="月份须为 YYYY-MM")
+    prefix = target + "-%"
+    with db.db() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT date, COUNT(*) FROM entries WHERE date LIKE %s GROUP BY date ORDER BY date",
+                        (prefix,))
+            entry_counts = {r[0]: int(r[1]) for r in cur.fetchall()}
+            cur.execute("SELECT date, mood FROM daily_moods WHERE date LIKE %s ORDER BY date",
+                        (prefix,))
+            moods = {r[0]: r[1] for r in cur.fetchall()}
+    return {"month": target, "entryDates": sorted(entry_counts.keys()), "entryCounts": entry_counts, "moods": moods}
+
+
+# ---------- ask my journals ----------
+
+class AskBody(BaseModel):
+    question: str
+    start: str = ""
+    end: str = ""
+
+
+_ASK_STOP_CHARS = set("我你他她它的是了在有和与就都也很这那什么哪怎么为什么吗呢吧啊请总结回顾最近月周天年")
+
+
+def _ask_keywords(question):
+    words = [w.lower() for w in re.findall(r"[A-Za-z0-9_]+", question) if len(w) >= 2]
+    cjk_runs = re.findall(r"[\u4e00-\u9fff]+", question)
+    tokens = list(words)
+    for run in cjk_runs:
+        cleaned = "".join(ch for ch in run if ch not in _ASK_STOP_CHARS)
+        src = cleaned or run
+        if len(src) <= 2:
+            if src:
+                tokens.append(src)
+            continue
+        for i in range(len(src) - 1):
+            tokens.append(src[i:i + 2])
+    return list(dict.fromkeys(tokens))
+
+
+def _select_ask_entries(conn, rows, question, max_entries=24, max_chars=40000):
+    if not rows:
+        return []
+    prepared = []
+    for r in rows:
+        text = (r["polished"] or r["raw"] or "").strip()
+        first_line = (text or r["summary"] or "").strip().split("\n")[0]
+        title = re.sub(r"^#{1,6}\s+", "", first_line).strip()[:60] or "(无标题)"
+        prepared.append({
+            "id": int(r["id"]),
+            "date": r["date"] or "",
+            "title": title,
+            "text": text,
+        })
+    if len(prepared) <= max_entries and sum(len(e["text"]) for e in prepared) <= max_chars:
+        return sorted(prepared, key=lambda e: (e["date"], e["id"]))
+
+    sem_scores = {}
+    if db.vector_ok() and config.ZHIPU_API_KEY:
+        try:
+            q_vec = llm.embed_texts([question[:1000]])[0]
+            id_set = [e["id"] for e in prepared]
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT source_id, (embedding <=> %s::vector) AS dist"
+                    " FROM embeddings WHERE source_type='entry' AND source_id = ANY(%s)"
+                    " ORDER BY dist LIMIT 50",
+                    (_vec_literal(q_vec), id_set),
+                )
+                for sid, dist in cur.fetchall():
+                    sem_scores[int(sid)] = max(0.0, 1.0 - float(dist))
+        except Exception:
+            sem_scores = {}
+
+    kws = _ask_keywords(question)
+    scored = []
+    for idx, e in enumerate(prepared):
+        low = e["text"].lower()
+        kw_hits = sum(1 for k in kws if k in low)
+        kw_score = kw_hits / max(1, len(kws)) if kws else 0.0
+        s_score = sem_scores.get(e["id"], 0.0)
+        recency = 1.0 - (idx / max(1, len(prepared)))
+        total_score = 0.55 * s_score + 0.35 * kw_score + 0.10 * recency
+        scored.append((total_score, idx, e))
+
+    # Reserve up to 8 evenly-spaced chronological slots for broad thematic coverage,
+    # and fill remaining slots with top relevance-scored entries.
+    chosen_ids = set()
+    chosen = []
+    total_chars = 0
+
+    def _try_add(entry):
+        nonlocal total_chars
+        if entry["id"] in chosen_ids or len(chosen) >= max_entries:
+            return False
+        cost = min(len(entry["text"]), 1800)
+        if chosen and total_chars + cost > max_chars:
+            return False
+        chosen_ids.add(entry["id"])
+        chosen.append(entry)
+        total_chars += cost
+        return True
+
+    scored_sorted = sorted(scored, key=lambda x: (-x[0], x[1]))
+    for _, _, entry in scored_sorted[:16]:
+        _try_add(entry)
+    if len(prepared) > len(chosen):
+        step = max(1, len(prepared) // 8)
+        for i in range(0, len(prepared), step):
+            _try_add(prepared[i])
+        _try_add(prepared[-1])
+    for _, _, entry in scored_sorted:
+        if len(chosen) >= max_entries:
+            break
+        _try_add(entry)
+
+    return sorted(chosen, key=lambda e: (e["date"], e["id"]))
+
+
+@app.post("/api/ask", dependencies=[Depends(auth.require_login)])
+def ask_journals(body: AskBody):
+    question = (body.question or "").strip()
+    if not question:
+        raise HTTPException(status_code=400, detail="请输入想向日志提问的内容")
+    if len(question) > 1000:
+        raise HTTPException(status_code=400, detail="问题过长，请精简到 1000 字以内")
+    start = (body.start or "").strip()
+    end = (body.end or "").strip()
+    if start and not dates.valid_date(start):
+        raise HTTPException(status_code=400, detail="起始日期须为 YYYY-MM-DD")
+    if end and not dates.valid_date(end):
+        raise HTTPException(status_code=400, detail="结束日期须为 YYYY-MM-DD")
+    if start and end and start > end:
+        raise HTTPException(status_code=400, detail="起始日期不能晚于结束日期")
+
+    with db.db() as conn:
+        with conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cur:
+            cur.execute(
+                "SELECT id, date, mode, raw, polished, summary FROM entries"
+                " WHERE COALESCE(mode, '') NOT IN ('/周总结', '/月总结', '/查看画像')"
+                " AND (%s = '' OR date >= %s) AND (%s = '' OR date <= %s)"
+                " ORDER BY date DESC, id DESC",
+                (start, start, end, end),
+            )
+            rows = cur.fetchall()
+        total_in_range = len(rows)
+        if total_in_range == 0:
+            return {
+                "answered": False,
+                "answer": "在所选日期范围内还没有找到可检索的日志记录。",
+                "facts": [],
+                "interpretations": [],
+                "sources": [],
+                "limitations": "所选范围内没有日志，未调用分析。",
+                "coverage": {
+                    "start": start,
+                    "end": end,
+                    "examinedCount": 0,
+                    "totalInRange": 0,
+                    "mode": "empty",
+                },
+            }
+        examined = _select_ask_entries(conn, rows, question)
+
+    allowed_entries = {e["id"]: {"id": e["id"], "date": e["date"], "title": e["title"]} for e in examined}
+    prompt = llm.build_ask_prompt(question, examined, (start, end), total_in_range)
+    try:
+        reply = llm.ask_glm(prompt)
+    except llm.LLMError as exc:
+        msg = str(exc)
+        raise HTTPException(status_code=504 if "超时" in msg else 502, detail=msg)
+    result = parser.parse_ask_result(reply, allowed_entries)
+    result["coverage"] = {
+        "start": start,
+        "end": end,
+        "examinedCount": len(examined),
+        "totalInRange": total_in_range,
+        "mode": "full" if len(examined) == total_in_range else "sampled",
+    }
+    return result
+
+
 # ---------- export / import ----------
 
 def _export_data():
@@ -821,6 +1212,8 @@ def _export_data():
             events = [db.event_to_dict(r) for r in cur.fetchall()]
             cur.execute("SELECT * FROM goals ORDER BY id")
             goals = [db.goal_to_dict(r) for r in cur.fetchall()]
+            cur.execute("SELECT date, mood, updated_at FROM daily_moods ORDER BY date DESC")
+            moods = [db.mood_to_dict(r) for r in cur.fetchall()]
             cur.execute("SELECT id,raw,mode,date,created_at FROM jobs WHERE status IN ('queued','running','failed')")
             unfinished = [dict(r) for r in cur.fetchall()]
             rows = _entries_with_events(conn, limit=None)  # 备份必须全量,不截断
@@ -828,6 +1221,7 @@ def _export_data():
             "now": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             "profile": db.archive_sections(conn),
             "pending": pending, "todos": todos, "events": events, "goals": goals,
+            "moods": moods,
             "rows": rows,
             "unfinishedJobs": unfinished,
         }
@@ -874,8 +1268,10 @@ async def import_backup(request: Request):
         raise HTTPException(status_code=400, detail="JSON 解析失败")
     if not isinstance(d, dict) or "entries" not in d or "profile" not in d:
         raise HTTPException(status_code=400, detail="不是有效的拾光备份格式")
-    n_entries = n_pending = n_todos = 0
+    n_entries = n_pending = n_todos = n_moods = 0
     entry_map = {}
+    entry_dates = {}
+    pending_ref_remaps = []
     imported_events = {
         (ev.get('title', ''), ev.get('description', ''), ev.get('date') or '')
         for entry in d.get('entries', []) for ev in entry.get('events', [])
@@ -892,6 +1288,7 @@ async def import_backup(request: Request):
                     existing = cur.fetchone()
                     if existing:
                         entry_map[e.get('id')] = existing['id']
+                        entry_dates[existing['id']] = e.get("date", "")
                         continue
                 elif e.get("polished"):
                     cur.execute("SELECT id FROM entries WHERE date=%s AND polished=%s AND mode=%s ORDER BY id LIMIT 1",
@@ -899,6 +1296,7 @@ async def import_backup(request: Request):
                     existing = cur.fetchone()
                     if existing:
                         entry_map[e.get('id')] = existing['id']
+                        entry_dates[existing['id']] = e.get("date", "")
                         continue
                 cur.execute(
                     "INSERT INTO entries(date,mode,raw,polished,summary,understanding,growth,takeaway,advice,mempack,profile_delta,evidence,prompt_version,model)"
@@ -915,6 +1313,10 @@ async def import_backup(request: Request):
                      e.get("model", "")))
                 entry_id = cur.fetchone()["id"]
                 entry_map[e.get('id')] = entry_id
+                entry_dates[entry_id] = e.get("date", "")
+                raw_refs = e.get("adviceRefs", e.get("advice_refs", []))
+                if isinstance(raw_refs, list) and raw_refs:
+                    pending_ref_remaps.append((entry_id, raw_refs))
                 cur.execute("UPDATE entries SET processing_warning=%s,derived_stale=%s WHERE id=%s",
                             (e.get('warning', ''), bool(e.get('derivedStale')), entry_id))
                 n_entries += 1
@@ -933,6 +1335,23 @@ async def import_backup(request: Request):
                 for ev in e.get("events", []):
                     if _import_event(cur, ev, e.get("date", ""), entry_id):
                         imported_events.add((ev.get("title", ""), ev.get("description", ""), ev.get('date') or e.get('date','')))
+            for new_entry_id, raw_refs in pending_ref_remaps:
+                remapped = []
+                seen_ids = set()
+                for ref in raw_refs:
+                    old_rid = ref.get("id") if isinstance(ref, dict) else ref
+                    mapped_rid = entry_map.get(old_rid)
+                    if mapped_rid is None or mapped_rid in seen_ids:
+                        continue
+                    seen_ids.add(mapped_rid)
+                    remapped.append({
+                        "id": mapped_rid,
+                        "date": entry_dates.get(mapped_rid) or (ref.get("date", "") if isinstance(ref, dict) else ""),
+                        "title": ref.get("title", "") if isinstance(ref, dict) else "",
+                    })
+                if remapped:
+                    cur.execute("UPDATE entries SET advice_refs=%s WHERE id=%s",
+                                (json.dumps(remapped, ensure_ascii=False), new_entry_id))
             # 顶层 events:导入未被任何日志吸收的孤儿事件(删除过日志的遗留,
             # _entries_with_events 只把挂在现存日志上的事件放进 entries[].events)
             for ev in d.get("events", []):
@@ -1005,7 +1424,26 @@ async def import_backup(request: Request):
                             " ON CONFLICT(id) DO NOTHING",
                             (jid, job.get('raw',''), job.get('mode',''), job.get('date') or dates.today(),
                              '从备份找回的未完成记录，请核对后重新处理'))
-    return {"entries": n_entries, "pending": n_pending, "todos": n_todos}
+            raw_moods = d.get("moods", [])
+            mood_pairs = []
+            if isinstance(raw_moods, list):
+                for m in raw_moods:
+                    if isinstance(m, dict):
+                        mood_pairs.append((m.get("date", ""), m.get("mood", "")))
+            elif isinstance(raw_moods, dict):
+                mood_pairs.extend(raw_moods.items())
+            for m_date, m_val in mood_pairs:
+                valid_m_date = dates.valid_date(m_date)
+                m_val = (m_val or "").strip() if isinstance(m_val, str) else ""
+                if not valid_m_date or m_val not in config.MOOD_LABELS:
+                    continue
+                cur.execute(
+                    "INSERT INTO daily_moods(date, mood) VALUES(%s, %s) ON CONFLICT(date) DO NOTHING RETURNING date",
+                    (valid_m_date, m_val),
+                )
+                if cur.fetchone():
+                    n_moods += 1
+    return {"entries": n_entries, "pending": n_pending, "todos": n_todos, "moods": n_moods}
 
 
 app.mount("/", StaticFiles(directory=STATIC, html=True), name="static")

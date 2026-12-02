@@ -12,7 +12,7 @@
 <link rel="apple-touch-icon" href="/icon192.png">
 <link rel="icon" type="image/png" href="/icon192.png">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Serif+SC:wght@600;700&family=Noto+Sans+SC:wght@400;500;600&display=swap">
-<link rel="stylesheet" href="/style.css?v=22">
+<link rel="stylesheet" href="/style.css?v=23">
 </head>
 <body>
 
@@ -43,8 +43,12 @@
     <button type="button" class="btn ghost small source-link" id="btnRevisitOpen" data-source="">查看原日志</button>
   </div>
   <div class="card composer">
-    <h2><label for="inRaw">记一笔</label></h2>
-    <textarea id="inRaw" rows="4" placeholder="说一段，或粘贴备忘录里的文字……"></textarea>
+    <div class="row" style="justify-content:space-between;align-items:center">
+      <h2><label for="inRaw">记一笔</label></h2>
+      <button type="button" class="btn ghost small" id="btnVoice">🎙 语音输入</button>
+    </div>
+    <p class="hint" id="voiceStatus" hidden aria-live="polite"></p>
+    <textarea id="inRaw" rows="4" inputmode="text" placeholder="说一段，或点上方语音输入，或粘贴备忘录里的文字……"></textarea>
     <div class="composer-options">
       <div>
         <label class="fld" for="inMode">处理模式</label>
@@ -78,6 +82,75 @@
 
 <!-- 日志 -->
 <section id="pane-log" class="pane" hidden>
+  <div class="card cal-card" id="calendarCard">
+    <div class="cal-head">
+      <button type="button" class="btn ghost small" id="btnCalPrev" aria-label="上个月">‹</button>
+      <strong id="calMonthLabel"></strong>
+      <button type="button" class="btn ghost small" id="btnCalNext" aria-label="下个月">›</button>
+      <button type="button" class="btn ghost small" id="btnCalToday">今天</button>
+      <button type="button" class="btn ghost small" id="btnCalAll" hidden>全部日期</button>
+    </div>
+    <div class="cal-weekdays" aria-hidden="true">
+      <span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span><span>日</span>
+    </div>
+    <div class="cal-grid" id="calGrid"></div>
+    <div class="cal-mood-bar" id="calSelectedBar">
+      <div class="cal-mood-head">
+        <span class="hint" id="calSelectedLabel"></span>
+        <button type="button" class="btn ghost small" id="btnMoodClear" hidden>清除心情</button>
+      </div>
+      <div class="mood-picker" id="moodPicker" role="group" aria-label="每日心情自评">
+        <button type="button" class="mood-btn" data-mood="低落">😞 低落</button>
+        <button type="button" class="mood-btn" data-mood="烦躁">😣 烦躁</button>
+        <button type="button" class="mood-btn" data-mood="平静">😐 平静</button>
+        <button type="button" class="mood-btn" data-mood="愉快">🙂 愉快</button>
+        <button type="button" class="mood-btn" data-mood="兴奋">😄 兴奋</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="card search-card" id="searchCard">
+    <div class="row search-row">
+      <input type="text" id="searchQuery" placeholder="搜索全部历史日志（空格分隔多词）" style="flex:1">
+      <button type="button" class="btn small" id="btnSearch">搜索</button>
+      <button type="button" class="btn ghost small" id="btnSearchClear" hidden>重置</button>
+    </div>
+    <div class="row search-dates">
+      <input type="date" id="searchStart" aria-label="起始日期">
+      <span class="hint">至</span>
+      <input type="date" id="searchEnd" aria-label="结束日期">
+    </div>
+    <div id="searchResults" hidden></div>
+  </div>
+
+  <details class="card ask-card" id="askCard">
+    <summary class="ask-summary">问问我的日志（基于历史记录问答）</summary>
+    <div class="ask-body">
+      <p class="hint" style="margin:6px 0 8px">只读检索所选时间范围内的日志并回答问题，区分明确事实与试探性解读，不改写日志或记忆。</p>
+      <div class="row" style="margin-bottom:8px">
+        <select id="askRange" aria-label="检索时间范围" style="flex:1">
+          <option value="30d">最近 30 天（近一月）</option>
+          <option value="7d">最近 7 天</option>
+          <option value="90d">最近 90 天</option>
+          <option value="all">全部时间</option>
+          <option value="custom">自定义日期范围</option>
+        </select>
+      </div>
+      <div class="row search-dates" id="askCustomDates" hidden>
+        <input type="date" id="askStart" aria-label="提问起始日期">
+        <span class="hint">至</span>
+        <input type="date" id="askEnd" aria-label="提问结束日期">
+      </div>
+      <textarea id="askQuestion" rows="2" placeholder="输入问题，例如：近一个月我在哪些事情上消耗最多精力？"></textarea>
+      <div class="row" style="margin-top:8px;justify-content:space-between">
+        <button type="button" class="btn small" id="btnAsk">提问</button>
+        <span class="hint" id="askStatus"></span>
+      </div>
+      <div class="review-notice" id="askError" hidden></div>
+      <div id="askResult" hidden></div>
+    </div>
+  </details>
+
   <div id="logList"></div>
   <div class="card">
     <span class="chip acc" style="margin:0 0 6px">数据自主</span>
@@ -98,25 +171,6 @@
     <h2 style="font-size:17px">待审核记忆</h2>
     <p class="hint" style="margin:4px 0 8px">AI 提出的记忆先在这里等你的确认:单次出现的观察不会被直接写成你的长期特征。</p>
     <div id="pendList"></div>
-  </div>
-  <div class="card">
-    <h2 style="font-size:17px">活跃目标</h2>
-    <p class="hint" style="margin:4px 0 8px">处理日志时目标会注入提示词,AI 会把内容和目标关联;长期没有相关记录会提醒你。</p>
-    <div class="row" style="margin-bottom:4px">
-      <input type="text" id="goalNew" placeholder="添加目标,如:完成多模态综述初稿" style="flex:1;margin:0">
-      <input type="date" id="goalDue" style="width:auto;margin:0">
-      <button class="btn small" id="btnGoalAdd">添加</button>
-    </div>
-    <div id="goalList"></div>
-  </div>
-  <div class="card">
-    <h2 style="font-size:17px">行动事项</h2>
-    <div class="row" style="margin-bottom:4px">
-      <input type="text" id="todoNew" placeholder="添加待办…" style="flex:1;margin:0">
-      <input type="date" id="todoDue" style="width:auto;margin:0">
-      <button class="btn small" id="btnTodoAdd">添加</button>
-    </div>
-    <div id="todoList"></div>
   </div>
   <div class="card">
     <h2 style="font-size:17px">事件时间线</h2>
@@ -145,6 +199,6 @@
 </nav>
 <div class="toast" id="toast"></div>
 
-<script src="/app.js?v=28"></script>
+<script src="/app.js?v=29"></script>
 </body>
 </html>

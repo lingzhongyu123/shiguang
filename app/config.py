@@ -13,3 +13,12 @@ PORT = int(os.environ.get("PORT", "8300"))
 SECRET_PATH = os.path.join(os.path.dirname(DB_PATH), "secret")
 
 SECTIONS = ["长期背景", "当前目标", "长期偏好", "进行中的项目", "经多次观察得到的模式", "近期变化"]
+MOODS = [
+    ("低落", "😞"),
+    ("烦躁", "😣"),
+    ("平静", "😐"),
+    ("愉快", "🙂"),
+    ("兴奋", "😄"),
+]
+MOOD_LABELS = {label for label, _ in MOODS}
+MOOD_EMOJI = dict(MOODS)

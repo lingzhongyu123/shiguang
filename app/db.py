@@ -20,6 +20,7 @@ CREATE TABLE IF NOT EXISTS entries (
   growth TEXT DEFAULT '',
   takeaway TEXT DEFAULT '',
   advice TEXT DEFAULT '[]',
+  advice_refs TEXT DEFAULT '[]',
   mempack TEXT DEFAULT '[]',
   profile_delta TEXT DEFAULT '',
   evidence TEXT DEFAULT '',
@@ -87,6 +88,11 @@ CREATE TABLE IF NOT EXISTS goals (
   deadline TEXT DEFAULT '',
   created_at TEXT DEFAULT (to_char(now() AT TIME ZONE 'Asia/Shanghai', 'YYYY-MM-DD HH24:MI:SS'))
 );
+CREATE TABLE IF NOT EXISTS daily_moods (
+  date TEXT PRIMARY KEY,
+  mood TEXT NOT NULL,
+  updated_at TEXT DEFAULT (to_char(now() AT TIME ZONE 'Asia/Shanghai', 'YYYY-MM-DD HH24:MI:SS'))
+);
 """
 
 VECTOR_SCHEMA = """
@@ -122,6 +128,7 @@ MIGRATIONS = [
     "ALTER TABLE entries ADD COLUMN IF NOT EXISTS understanding TEXT DEFAULT ''",
     "ALTER TABLE entries ADD COLUMN IF NOT EXISTS growth TEXT DEFAULT ''",
     "ALTER TABLE entries ADD COLUMN IF NOT EXISTS takeaway TEXT DEFAULT ''",
+    "ALTER TABLE entries ADD COLUMN IF NOT EXISTS advice_refs TEXT DEFAULT '[]'",
 ]
 
 
@@ -188,19 +195,33 @@ def rows_to_dicts(cur):
 def entry_to_dict(row):
     if isinstance(row, psycopg2.extras.DictRow):
         row = dict(row)
+    try:
+        advice_refs = json.loads(row.get("advice_refs") or "[]")
+        if not isinstance(advice_refs, list):
+            advice_refs = []
+    except (ValueError, TypeError):
+        advice_refs = []
     return {
         "id": row["id"], "date": row["date"], "mode": row["mode"], "raw": row["raw"],
         "polished": row["polished"], "summary": row["summary"],
         "understanding": row.get("understanding") or "",
         "growth": row.get("growth") or "",
         "takeaway": row.get("takeaway") or "",
-        "advice": json.loads(row["advice"]), "mempack": json.loads(row["mempack"]),
+        "advice": json.loads(row["advice"]),
+        "adviceRefs": advice_refs,
+        "mempack": json.loads(row["mempack"]),
         "profileDelta": row["profile_delta"], "evi": row["evidence"],
         "promptVersion": row.get("prompt_version", ""), "model": row.get("model", ""),
         "createdAt": row["created_at"],
         "warning": row.get("processing_warning") or "",
         "derivedStale": bool(row.get("derived_stale")),
     }
+
+
+def mood_to_dict(row):
+    if isinstance(row, psycopg2.extras.DictRow):
+        row = dict(row)
+    return {"date": row["date"], "mood": row["mood"], "updatedAt": row.get("updated_at") or ""}
 
 
 def pending_to_dict(row):
