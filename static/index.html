@@ -36,6 +36,12 @@
 
 <!-- 记录 -->
 <section id="pane-record" class="pane">
+  <div class="card revisit" id="revisitCard" hidden>
+    <div class="row"><h2 id="revisitTitle">那年今日</h2><button type="button" class="btn ghost small" id="btnRevisitNext">换一条</button></div>
+    <p class="hint" id="revisitDate"></p>
+    <p id="revisitExcerpt" aria-live="polite"></p>
+    <button type="button" class="btn ghost small source-link" id="btnRevisitOpen" data-source="">查看原日志</button>
+  </div>
   <div class="card composer">
     <h2><label for="inRaw">记一笔</label></h2>
     <textarea id="inRaw" rows="4" placeholder="说一段，或粘贴备忘录里的文字……"></textarea>
@@ -68,12 +74,6 @@
     <p class="hint" id="procHint">通常约 30–60 秒。原文保存后可以离开，稍后回来查看。</p>
   </div>
   <div class="card" id="unfinishedBox" hidden></div>
-  <div class="card revisit" id="revisitCard" hidden>
-    <div class="row"><h2 id="revisitTitle">那年今日</h2><button type="button" class="btn ghost small" id="btnRevisitNext">换一条</button></div>
-    <p class="hint" id="revisitDate"></p>
-    <p id="revisitExcerpt" aria-live="polite"></p>
-    <button type="button" class="btn ghost small source-link" id="btnRevisitOpen" data-source="">查看原日志</button>
-  </div>
 </section>
 
 <!-- 日志 -->
