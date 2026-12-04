@@ -451,3 +451,6 @@ textarea:focus, input:focus, select:focus { outline: none; box-shadow: 0 0 0 3px
 .advice-refs { margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--line); }
 .advice-refs .row { margin-top: 4px; }
 .btn.voice-active { background: var(--pending-soft); color: var(--pending); }
+.sim-box { margin-top: 8px; padding: 8px 10px; background: var(--bg); border: 1px dashed var(--line); border-radius: 8px; }
+.sim-row { display: flex; gap: 8px; justify-content: space-between; align-items: center; padding: 4px 0; flex-wrap: wrap; }
+.sim-row .tx { flex: 1 1 200px; font-size: 13px; }

@@ -1,5 +1,7 @@
+from contextlib import asynccontextmanager
 import json
 import os
+import threading
 import time
 import uuid
 import re
@@ -13,7 +15,57 @@ from pydantic import BaseModel
 
 from . import auth, config, db, export, llm, parser, dates
 
-app = FastAPI(title="拾光")
+BOOT_ID = uuid.uuid4().hex[:16]
+_lease_stop = threading.Event()
+
+
+def _touch_worker_lease(conn, worker_id=BOOT_ID, stopped=0):
+    with conn.cursor() as cur:
+        cur.execute(
+            "INSERT INTO worker_leases(worker_id, stopped, last_seen)"
+            " VALUES(%s, %s, to_char(now() AT TIME ZONE 'Asia/Shanghai', 'YYYY-MM-DD HH24:MI:SS'))"
+            " ON CONFLICT(worker_id) DO UPDATE SET stopped=EXCLUDED.stopped, last_seen=EXCLUDED.last_seen",
+            (worker_id, stopped),
+        )
+
+
+def _lease_heartbeat():
+    while not _lease_stop.wait(15):
+        try:
+            with db.db() as conn:
+                _touch_worker_lease(conn, BOOT_ID, stopped=0)
+        except Exception:
+            pass
+
+
+@asynccontextmanager
+async def lifespan(_app):
+    _lease_stop.clear()
+    try:
+        with db.db() as conn:
+            _touch_worker_lease(conn, BOOT_ID, stopped=0)
+    except Exception:
+        pass
+    t = threading.Thread(target=_lease_heartbeat, daemon=True)
+    t.start()
+    try:
+        yield
+    finally:
+        _lease_stop.set()
+        try:
+            with db.db() as conn:
+                _touch_worker_lease(conn, BOOT_ID, stopped=1)
+                with conn.cursor() as cur:
+                    cur.execute(
+                        "UPDATE jobs SET status='failed', error='服务重启中断，原文已保存，可重新处理'"
+                        " WHERE worker_id=%s AND status IN ('queued','running')",
+                        (BOOT_ID,),
+                    )
+        except Exception:
+            pass
+
+
+app = FastAPI(title="拾光", lifespan=lifespan)
 
 
 @app.middleware("http")
@@ -46,7 +98,8 @@ def search_related(conn, query_vec, top_k=5, exclude_entry=None):
          "LEFT JOIN entries en ON e.source_type='entry' AND en.id=e.source_id "
          "LEFT JOIN archive ar ON e.source_type='memory' AND ar.id=e.source_id "
          "WHERE ((e.source_type='entry' AND en.id IS NOT NULL"
-         " AND e.content=LEFT(COALESCE(NULLIF(en.polished,''),en.raw,''),2000))"
+         " AND LEFT(e.content, 200)=LEFT(COALESCE(NULLIF(en.polished,''),en.raw,''),200)"
+         " AND RIGHT(e.content, 200)=RIGHT(COALESCE(NULLIF(en.polished,''),en.raw,''),200))"
          " OR (e.source_type='memory' AND ar.status='active')) "
          "AND (%s IS NULL OR e.source_id != %s OR e.source_type != 'entry') "
          "ORDER BY dist LIMIT 50")
@@ -144,6 +197,28 @@ def _job_update(jid, status=None, stage=None, error=None, entry_id=None, attempt
                 (status, stage, error, entry_id, jid, attempt, attempt))
 
 
+def _reap_stale_jobs(cur, jid=None):
+    """仅当所属进程已停止或心跳超时（>60s），或无进程标识且超过 20 分钟时判定中断；不误伤并存的活跃实例。"""
+    cur.execute(
+        "UPDATE jobs SET status='failed', error='处理已中断，原文已保存，可重新处理'"
+        " WHERE status IN ('queued','running')"
+        " AND (%s IS NULL OR id=%s)"
+        " AND ("
+        "   (COALESCE(worker_id, '') <> '' AND EXISTS ("
+        "     SELECT 1 FROM worker_leases wl"
+        "     WHERE wl.worker_id = jobs.worker_id"
+        "       AND (wl.stopped = 1 OR wl.last_seen::timestamp < (now() AT TIME ZONE 'Asia/Shanghai') - INTERVAL '60 seconds')"
+        "   ))"
+        "   OR ("
+        "     (COALESCE(worker_id, '') = '' OR NOT EXISTS (SELECT 1 FROM worker_leases wl WHERE wl.worker_id = jobs.worker_id))"
+        "     AND COALESCE(NULLIF(updated_at,''), created_at)::timestamp < (now() AT TIME ZONE 'Asia/Shanghai') - INTERVAL '20 minutes'"
+        "   )"
+        " )",
+        (jid, jid),
+    )
+    return cur.rowcount
+
+
 @app.post("/api/process", dependencies=[Depends(auth.require_login)])
 def process_log(body: ProcessBody, tasks: BackgroundTasks):
     modes = ('', '/只润色', '/快速', '/深度复盘', '/更新记忆', '/查看画像', '/周总结', '/月总结', '/整理计划')
@@ -160,10 +235,11 @@ def process_log(body: ProcessBody, tasks: BackgroundTasks):
     body.date = body.date or dates.today()
     # 原文随任务立即落库:处理失败/重启也不丢口述内容(第一原则:原始日志永久保留)
     with db.db() as conn:
+        _touch_worker_lease(conn, BOOT_ID, stopped=0)
         with conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cur:
-            cur.execute("INSERT INTO jobs(id,status,raw,mode,date) VALUES(%s,'queued',%s,%s,%s)"
+            cur.execute("INSERT INTO jobs(id,status,raw,mode,date,worker_id) VALUES(%s,'queued',%s,%s,%s,%s)"
                         " ON CONFLICT(id) DO NOTHING RETURNING id",
-                        (jid, body.raw, body.mode, body.date))
+                        (jid, body.raw, body.mode, body.date, BOOT_ID))
             if not cur.fetchone():
                 cur.execute("SELECT raw,mode,date FROM jobs WHERE id=%s", (jid,))
                 old = cur.fetchone()
@@ -178,11 +254,8 @@ def process_log(body: ProcessBody, tasks: BackgroundTasks):
 def list_jobs():
     with db.db() as conn:
         with conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cur:
-            cur.execute("UPDATE jobs SET status='failed', error='处理已中断，原文已保存，可重新处理'"
-                        " WHERE status IN ('queued','running') AND"
-                        " COALESCE(NULLIF(updated_at,''),created_at)::timestamp <"
-                        " (now() AT TIME ZONE 'Asia/Shanghai') - INTERVAL '20 minutes'")
-            cur.execute("SELECT id,status,stage,error,raw,mode,date,created_at FROM jobs"
+            _reap_stale_jobs(cur)
+            cur.execute("SELECT id,status,stage,error,raw,mode,date,target_entry_id,created_at FROM jobs"
                         " WHERE status IN ('queued','running','failed') ORDER BY created_at DESC")
             return [dict(r) for r in cur.fetchall()]
 
@@ -206,16 +279,22 @@ def delete_job(jid: str):
 @app.post("/api/jobs/{jid}/retry", dependencies=[Depends(auth.require_login)])
 def retry_job(jid: str, tasks: BackgroundTasks):
     with db.db() as conn:
+        _touch_worker_lease(conn, BOOT_ID, stopped=0)
         with conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cur:
-            cur.execute("UPDATE jobs SET status='queued',stage='',error='',preview='',attempt=attempt+1,"
+            cur.execute("UPDATE jobs SET status='queued',stage='',error='',preview='',attempt=attempt+1,worker_id=%s,"
                         " updated_at=to_char(now() AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI:SS')"
-                        " WHERE id=%s AND status='failed' AND entry_id IS NULL RETURNING *", (jid,))
+                        " WHERE id=%s AND status='failed' AND entry_id IS NULL RETURNING *", (BOOT_ID, jid))
             row = cur.fetchone()
             if not row:
                 raise HTTPException(status_code=409, detail="任务已在处理或已完成，请刷新查看")
+            target_eid = row.get('target_entry_id')
+            expected_ver = row.get('expected_version')
             body = ProcessBody(raw=row['raw'] or '', mode=row['mode'] or '',
                                date=row['date'] or row['created_at'][:10])
-    tasks.add_task(_run_process, jid, body, row['attempt'])
+    if target_eid is not None:
+        tasks.add_task(_run_reprocess, jid, int(target_eid), int(expected_ver or 1), row['attempt'])
+    else:
+        tasks.add_task(_run_process, jid, body, row['attempt'])
     return {"jobId": jid}
 
 
@@ -227,21 +306,14 @@ def get_job(jid: str):
             row = cur.fetchone()
             if not row:
                 raise HTTPException(status_code=404, detail="任务不存在或已过期")
-            # 僵尸任务收割:queued/running 超过 20 分钟(服务重启/进程死亡),标记失败。
-            # 时间比较全部在库端用上海时区完成 —— 进程本地时区不可靠(Render 是 UTC)。
             if row["status"] in ("queued", "running"):
-                cur.execute(
-                    "UPDATE jobs SET status='failed',"
-                    " error='任务超时(服务可能重启过),请重新提交'"
-                    " WHERE id=%s AND status IN ('queued','running')"
-                    " AND (now() AT TIME ZONE 'Asia/Shanghai') - INTERVAL '20 minutes'"
-                    " > COALESCE(NULLIF(updated_at,''), created_at)::timestamp", (jid,))
-                if cur.rowcount:
+                if _reap_stale_jobs(cur, jid=jid):
                     conn.commit()
-                    row = {**dict(row), "status": "failed",
-                           "error": "任务超时(服务可能重启过),请重新提交"}
+                    cur.execute("SELECT * FROM jobs WHERE id=%s", (jid,))
+                    row = cur.fetchone()
             out = {"id": row["id"], "status": row["status"], "stage": row["stage"],
                    "error": row["error"], "entryId": row["entry_id"],
+                   "targetEntryId": row.get("target_entry_id"),
                    "raw": row["raw"] or "", "preview": row["preview"] or ""}
             if row["status"] == "done" and row["entry_id"]:
                 cur.execute("SELECT * FROM entries WHERE id=%s", (row["entry_id"],))
@@ -273,20 +345,18 @@ def _run_process(jid, body, attempt=0):
 def _process(jid, body, attempt=0):
     date = body.date or dates.today()
 
-    # ① embedding + Context Builder:档案 + 活跃目标 + 最近 3 条 + 语义相关 5 条
+    # ① embedding + Context Builder:档案(含本人确认的当前目标) + 最近 3 条 + 语义相关 8 条
     _job_update(jid, stage="embedding", attempt=attempt)
     query_vec = None
     with db.db() as conn:
         sections = db.archive_sections(conn, for_prompt=True)["sections"]
         with conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cur:
-            cur.execute("SELECT * FROM goals WHERE status='active' ORDER BY id")
-            goals = [db.goal_to_dict(r) for r in cur.fetchall()]
             cur.execute("SELECT * FROM entries WHERE mode NOT IN ('/周总结','/月总结','/查看画像')"
                         " ORDER BY date DESC, id DESC LIMIT 3")
             recent = [db.entry_to_dict(r) for r in cur.fetchall()][::-1]
         if body.raw and body.mode != '/只润色' and db.vector_ok():
             try:
-                query_vec = llm.embed_texts([body.raw[:1500]])[0]
+                query_vec = llm.embed_texts([llm.embedding_text(body.raw, 1500)])[0]
             except llm.LLMError:
                 query_vec = None
         related = search_related(conn, query_vec, top_k=8)  # 跨时间关联是核心能力,多召回几条
@@ -301,7 +371,7 @@ def _process(jid, body, attempt=0):
                 period_entries = [{"id": r[0], "date": r[1], "text": r[2] or r[3] or ""}
                                   for r in cur.fetchall()]
 
-    prompt = llm.build_user_prompt(sections, goals, recent, related,
+    prompt = llm.build_user_prompt(sections, [], recent, related,
                                    body.raw.strip(), date, body.mode,
                                    period_entries=period_entries,
                                    period_range=dates.period_window(body.mode, date) if period_entries is not None else None)
@@ -384,17 +454,179 @@ def _process(jid, body, attempt=0):
         conn.commit()  # 核心数据先落库;下面的向量写入失败不回滚它们
         content = parsed["polished"] or parsed["raw"]
         if content and db.vector_ok():
-            vec = query_vec
+            embed_input = llm.embedding_text(content, 1500)
+            raw_embed_input = llm.embedding_text(body.raw, 1500)
+            vec = query_vec if (query_vec is not None and embed_input == raw_embed_input) else None
             if vec is None:
                 try:
-                    vec = llm.embed_texts([content[:1500]])[0]
+                    vec = llm.embed_texts([embed_input])[0]
                 except llm.LLMError:
                     vec = None
             try:
-                store_embedding(conn, "entry", entry_id, content[:2000], vec)
+                store_embedding(conn, "entry", entry_id, llm.history_excerpt(content, 2000), vec)
                 conn.commit()
             except Exception:
                 conn.rollback()  # 只回滚向量部分
+        out = db.entry_to_dict(row)
+        out["events"] = parsed["events"]
+        return out
+
+
+def _build_allowed_entries(recent, related, period_entries=None):
+    allowed = {}
+    for e in recent:
+        if e.get("id") is not None:
+            eid = int(e["id"])
+            title = (e.get("polished") or e.get("raw") or "").strip().split("\n")[0][:50]
+            allowed[eid] = {"id": eid, "date": e.get("date") or "", "title": title}
+    for r in related:
+        if r.get("source_type") == "entry" and r.get("source_id") is not None:
+            eid = int(r["source_id"])
+            if eid not in allowed:
+                title = (r.get("content") or "").strip().split("\n")[0][:50]
+                allowed[eid] = {"id": eid, "date": r.get("date") or "", "title": title}
+    if period_entries:
+        for pe in period_entries:
+            if pe.get("id") is not None:
+                eid = int(pe["id"])
+                if eid not in allowed:
+                    title = (pe.get("text") or "").strip().split("\n")[0][:50]
+                    allowed[eid] = {"id": eid, "date": pe.get("date") or "", "title": title}
+    return allowed
+
+
+def _run_reprocess(jid, eid, expected_version, attempt=0):
+    try:
+        with db.db() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "UPDATE jobs SET status='running',"
+                    " updated_at=to_char(now() AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI:SS')"
+                    " WHERE id=%s AND status='queued' AND attempt=%s RETURNING id",
+                    (jid, attempt),
+                )
+                if not cur.fetchone():
+                    return
+        _process_reprocess(jid, eid, expected_version, attempt)
+    except llm.LLMError as e:
+        _job_update(jid, status="failed", error=str(e), attempt=attempt)
+    except Exception as e:
+        _job_update(jid, status="failed", error="重新分析异常(%s)，可稍后重试" % type(e).__name__, attempt=attempt)
+
+
+def _process_reprocess(jid, eid, expected_version, attempt=0):
+    _job_update(jid, stage="embedding", attempt=attempt)
+    with db.db() as conn:
+        with conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cur:
+            cur.execute("SELECT * FROM entries WHERE id=%s", (eid,))
+            entry = cur.fetchone()
+            if not entry:
+                _job_update(jid, status="failed", error="原日志已不存在", attempt=attempt)
+                return None
+            if int(entry.get("content_version") or 1) != expected_version:
+                _job_update(jid, status="failed", error="生成期间正文已再次修改，旧结果未覆盖新版本，请重新分析", attempt=attempt)
+                return None
+            date = entry["date"] or dates.today()
+            mode = entry["mode"] or ""
+            revised_text = (entry["polished"] or entry["raw"] or "").strip()
+            sections = db.archive_sections(conn, for_prompt=True)["sections"]
+            cur.execute("SELECT * FROM entries WHERE id != %s AND mode NOT IN ('/周总结','/月总结','/查看画像')"
+                        " ORDER BY date DESC, id DESC LIMIT 3", (eid,))
+            recent = [db.entry_to_dict(r) for r in cur.fetchall()][::-1]
+        query_vec = None
+        if revised_text and mode != "/只润色" and db.vector_ok():
+            try:
+                query_vec = llm.embed_texts([llm.embedding_text(revised_text, 1500)])[0]
+            except llm.LLMError:
+                query_vec = None
+        related = search_related(conn, query_vec, top_k=8, exclude_entry=eid)
+        period_entries = None
+        if mode in ("/周总结", "/月总结"):
+            since, until = dates.period_window(mode, date)
+            with conn.cursor() as cur:
+                cur.execute("SELECT id, date, polished, raw FROM entries WHERE id != %s AND date >= %s AND date <= %s"
+                            " AND COALESCE(NULLIF(mode,''),'') NOT IN ('/周总结','/月总结','/查看画像')"
+                            " ORDER BY date, id", (eid, since, until))
+                period_entries = [{"id": r[0], "date": r[1], "text": r[2] or r[3] or ""} for r in cur.fetchall()]
+
+    prompt = llm.build_user_prompt(
+        sections, [], recent, related, revised_text, date, mode,
+        period_entries=period_entries,
+        period_range=dates.period_window(mode, date) if period_entries is not None else None,
+        reprocess=True,
+    )
+    allowed_entries = _build_allowed_entries(recent, related, period_entries)
+    deep = mode in llm.DEEP_MODES
+    _job_update(jid, stage="generating", attempt=attempt)
+    reply = llm.call_glm(prompt, deep=deep, mode=mode)
+    _job_update(jid, stage="saving", attempt=attempt)
+    parsed = parser.parse_json_result(reply, revised_text, date, mode)
+    parser.verify_advice_refs(parsed, allowed_entries)
+
+    with db.db() as conn:
+        with conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cur:
+            cur.execute("SELECT status, attempt FROM jobs WHERE id=%s FOR UPDATE", (jid,))
+            job = cur.fetchone()
+            if not job or job["status"] != "running" or job["attempt"] != attempt:
+                return None
+            cur.execute("SELECT id, content_version FROM entries WHERE id=%s FOR UPDATE", (eid,))
+            cur_entry = cur.fetchone()
+            if not cur_entry or int(cur_entry.get("content_version") or 1) != expected_version:
+                cur.execute(
+                    "UPDATE jobs SET status='failed', error='生成期间正文已再次修改，已保留新版本，请重新分析',"
+                    " updated_at=to_char(now() AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI:SS')"
+                    " WHERE id=%s", (jid,))
+                return None
+            cur.execute(
+                "UPDATE entries SET summary=%s, understanding=%s, growth=%s, takeaway=%s,"
+                " advice=%s, advice_refs=%s, mempack=%s, profile_delta=%s, evidence=%s,"
+                " llm_reply=%s, prompt_version=%s, model=%s, processing_warning=%s, derived_stale=FALSE"
+                " WHERE id=%s RETURNING *",
+                (
+                    parsed["summary"], parsed.get("understanding", ""),
+                    parsed.get("growth", ""), parsed.get("takeaway", ""),
+                    json.dumps(parsed["advice"], ensure_ascii=False),
+                    json.dumps(parsed.get("adviceRefs", []), ensure_ascii=False),
+                    json.dumps([m["text"] for m in parsed["memories"]], ensure_ascii=False),
+                    parsed["profileDelta"], parsed["evi"], reply,
+                    llm.PROMPT_VERSION, llm.model_for(deep), parsed.get("warning", ""),
+                    eid,
+                ),
+            )
+            row = cur.fetchone()
+            cur.execute("DELETE FROM pending_memories WHERE src_entry=%s AND status='pending'", (eid,))
+            for m in parsed["memories"]:
+                cur.execute(
+                    "INSERT INTO pending_memories(text,cat,src_entry,evi,confidence,note)"
+                    " VALUES(%s,%s,%s,%s,%s,%s)",
+                    (m["text"], m["cat"], eid, parsed["evi"], m.get("confidence"), m.get("note", "")),
+                )
+            cur.execute("DELETE FROM events WHERE source_entry=%s", (eid,))
+            for ev in parsed["events"]:
+                cur.execute(
+                    "INSERT INTO events(title,description,event_type,date,importance,source_entry)"
+                    " VALUES(%s,%s,%s,%s,%s,%s)",
+                    (ev["title"], ev["description"], ev["type"], ev.get("date") or date, ev["importance"], eid),
+                )
+            cur.execute("UPDATE archive SET review_needed=TRUE WHERE %s = ANY(source_entries) AND status='active'", (eid,))
+            cur.execute(
+                "UPDATE jobs SET status='done', stage='saving', entry_id=%s, error='',"
+                " updated_at=to_char(now() AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI:SS')"
+                " WHERE id=%s", (eid, jid),
+            )
+        conn.commit()
+        if revised_text and db.vector_ok():
+            vec = query_vec
+            if vec is None:
+                try:
+                    vec = llm.embed_texts([llm.embedding_text(revised_text, 1500)])[0]
+                except llm.LLMError:
+                    vec = None
+            try:
+                store_embedding(conn, "entry", eid, llm.history_excerpt(revised_text, 2000), vec)
+                conn.commit()
+            except Exception:
+                conn.rollback()
         out = db.entry_to_dict(row)
         out["events"] = parsed["events"]
         return out
@@ -596,27 +828,60 @@ class EntryPatch(BaseModel):
 
 @app.patch("/api/entries/{eid}", dependencies=[Depends(auth.require_login)])
 def patch_entry(eid: int, body: EntryPatch):
-    """正文纠错:只改 polished,raw 原口述保留;向量同步重建(失败不影响保存)。"""
+    """正文纠错:只改 polished,raw 原口述保留;递增版本并标记关联长期记忆待复核,向量同步重建。"""
     text = body.polished.strip()
     if not text:
         raise HTTPException(status_code=400, detail="正文不能为空")
     with db.db() as conn:
         with conn.cursor() as cur:
-            cur.execute("UPDATE entries SET polished=%s,derived_stale=TRUE WHERE id=%s RETURNING id", (text, eid))
+            cur.execute(
+                "UPDATE entries SET polished=%s,derived_stale=TRUE,content_version=COALESCE(content_version,1)+1"
+                " WHERE id=%s RETURNING id", (text, eid))
             if not cur.fetchone():
                 raise HTTPException(status_code=404, detail="日志不存在")
+            cur.execute("UPDATE archive SET review_needed=TRUE WHERE %s = ANY(source_entries) AND status='active'", (eid,))
         conn.commit()
         if db.vector_ok():
             try:
                 with conn.cursor() as cur:
                     cur.execute("DELETE FROM embeddings WHERE source_type='entry' AND source_id=%s", (eid,))
                 conn.commit()
-                vec = llm.embed_texts([text[:1500]])[0]
-                store_embedding(conn, "entry", eid, text[:2000], vec)
+                vec = llm.embed_texts([llm.embedding_text(text, 1500)])[0]
+                store_embedding(conn, "entry", eid, llm.history_excerpt(text, 2000), vec)
                 conn.commit()
             except Exception:
                 conn.rollback()  # 只回滚向量部分
     return {"ok": True}
+
+
+@app.post("/api/entries/{eid}/reprocess", dependencies=[Depends(auth.require_login)])
+def reprocess_entry(eid: int, tasks: BackgroundTasks):
+    """按修订后的正文重新生成同一篇日志的复盘、建议、引用、待审记忆和事件，保留口述原文。"""
+    with db.db() as conn:
+        _touch_worker_lease(conn, BOOT_ID, stopped=0)
+        with conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cur:
+            _reap_stale_jobs(cur)
+            cur.execute("SELECT id, date, mode, raw, polished, content_version FROM entries WHERE id=%s", (eid,))
+            entry = cur.fetchone()
+            if not entry:
+                raise HTTPException(status_code=404, detail="日志不存在")
+            expected_ver = int(entry.get("content_version") or 1)
+            cur.execute(
+                "SELECT id FROM jobs WHERE target_entry_id=%s AND expected_version=%s AND status IN ('queued','running') LIMIT 1",
+                (eid, expected_ver),
+            )
+            existing = cur.fetchone()
+            if existing:
+                return {"jobId": existing["id"]}
+            jid = uuid.uuid4().hex
+            cur.execute(
+                "INSERT INTO jobs(id,status,raw,mode,date,target_entry_id,expected_version,worker_id)"
+                " VALUES(%s,'queued',%s,%s,%s,%s,%s,%s)",
+                (jid, entry["raw"] or "", entry["mode"] or "", entry["date"] or dates.today(),
+                 eid, expected_ver, BOOT_ID),
+            )
+    tasks.add_task(_run_reprocess, jid, eid, expected_ver, 0)
+    return {"jobId": jid}
 
 
 @app.delete("/api/entries/{eid}", dependencies=[Depends(auth.require_login)])
@@ -631,17 +896,58 @@ def delete_entry(eid: int):
 
 # ---------- pending memories ----------
 
+def _text_bigrams(text):
+    cleaned = re.sub(r"\s+", "", (text or "").lower())
+    if not cleaned:
+        return set()
+    if len(cleaned) == 1:
+        return {cleaned}
+    return {cleaned[i:i + 2] for i in range(len(cleaned) - 1)}
+
+
+def _similar_archive_for(pending_text, active_items, limit=2):
+    p_bg = _text_bigrams(pending_text)
+    if not p_bg:
+        return []
+    scored = []
+    for item in active_items:
+        a_bg = _text_bigrams(item.get("text") or "")
+        if not a_bg:
+            continue
+        inter = len(p_bg & a_bg)
+        if not inter:
+            continue
+        jaccard = inter / len(p_bg | a_bg)
+        overlap = inter / min(len(p_bg), len(a_bg))
+        score = max(jaccard, overlap * 0.85)
+        if score >= 0.28:
+            scored.append((score, {
+                "id": item["id"],
+                "section": item["section"],
+                "text": item["text"],
+                "lastVerified": item.get("lastVerified") or "",
+                "sourcesCount": len(item.get("sources") or []),
+            }))
+    scored.sort(key=lambda x: -x[0])
+    return [s for _, s in scored[:limit]]
+
+
 @app.get("/api/pending", dependencies=[Depends(auth.require_login)])
 def list_pending():
     with db.db() as conn:
         with conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cur:
             cur.execute("SELECT * FROM pending_memories WHERE status='pending' ORDER BY id DESC")
-            return [db.pending_to_dict(r) for r in cur.fetchall()]
+            pending = [db.pending_to_dict(r) for r in cur.fetchall()]
+        active_archive = [it for it in db.archive_sections(conn)["items"] if it["status"] == "active"]
+    for p in pending:
+        p["similarArchive"] = _similar_archive_for(p["text"], active_archive)
+    return pending
 
 
 class ConfirmBody(BaseModel):
     cat: str
     text: str | None = None
+    merge_archive_id: int | None = None
 
 
 @app.post("/api/pending/{pid}/confirm", dependencies=[Depends(auth.require_login)])
@@ -664,31 +970,53 @@ def confirm_pending(pid: int, body: ConfirmBody):
                 source = cur.fetchone()
                 if source and source['derived_stale'] and body.text is None:
                     raise HTTPException(status_code=409, detail="来源正文已修改，请核对并提交记忆文字")
-            cur.execute("SELECT id, source_entries FROM archive WHERE section=%s AND text=%s",
-                        (body.cat, row["text"]))
-            existing = cur.fetchone()
             today = dates.today()
-            # Semantic similarity cannot prove equivalence (especially negation).
-            # Only exact, same-section matches are merged automatically.
-            if existing:
-                # 同一记忆再次被确认:累积证据链而不是跳过
-                srcs = list(existing["source_entries"] or [])
+            existing = None
+            rebuild_vec = False
+            if body.merge_archive_id is not None:
+                cur.execute("SELECT id, source_entries FROM archive WHERE id=%s AND status='active'",
+                            (body.merge_archive_id,))
+                target = cur.fetchone()
+                if not target:
+                    raise HTTPException(status_code=404, detail="要合并的已有记忆不存在或已停用")
+                srcs = list(target["source_entries"] or [])
                 if row["src_entry"] and row["src_entry"] not in srcs:
                     srcs.append(row["src_entry"])
-                cur.execute("UPDATE archive SET source_entries=%s, last_verified=%s,status='active' WHERE id=%s",
-                            (srcs, today, existing["id"]))
-                aid = existing["id"]
-            else:
-                src = [row["src_entry"]] if row["src_entry"] else []
                 cur.execute(
-                    "INSERT INTO archive(section,text,source_entries,confidence,last_verified)"
-                    " VALUES(%s,%s,%s,%s,%s) RETURNING id",
-                    (body.cat, row["text"], src, row["confidence"], today))
-                aid = cur.fetchone()["id"]
+                    "UPDATE archive SET section=%s, text=%s, source_entries=%s, last_verified=%s,"
+                    " status='active', review_needed=FALSE,"
+                    " updated=to_char(now() AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI:SS')"
+                    " WHERE id=%s",
+                    (body.cat, row["text"], srcs, today, target["id"]),
+                )
+                aid = target["id"]
+                rebuild_vec = True
+            else:
+                cur.execute("SELECT id, source_entries FROM archive WHERE section=%s AND text=%s",
+                            (body.cat, row["text"]))
+                existing = cur.fetchone()
+                # Semantic similarity cannot prove equivalence (especially negation).
+                # Only exact, same-section matches are merged automatically.
+                if existing:
+                    # 同一记忆再次被确认:累积证据链而不是跳过
+                    srcs = list(existing["source_entries"] or [])
+                    if row["src_entry"] and row["src_entry"] not in srcs:
+                        srcs.append(row["src_entry"])
+                    cur.execute("UPDATE archive SET source_entries=%s, last_verified=%s,status='active',review_needed=FALSE WHERE id=%s",
+                                (srcs, today, existing["id"]))
+                    aid = existing["id"]
+                else:
+                    src = [row["src_entry"]] if row["src_entry"] else []
+                    cur.execute(
+                        "INSERT INTO archive(section,text,source_entries,confidence,last_verified)"
+                        " VALUES(%s,%s,%s,%s,%s) RETURNING id",
+                        (body.cat, row["text"], src, row["confidence"], today))
+                    aid = cur.fetchone()["id"]
+                    rebuild_vec = True
             cur.execute("UPDATE pending_memories SET status='archived', cat=%s,text=%s WHERE id=%s",
                         (body.cat, row['text'], pid))
         conn.commit()  # 核心数据(确认的记忆)先落库;向量只是索引,失败不应回滚事实
-        if not existing and db.vector_ok():
+        if rebuild_vec and db.vector_ok():
             # 记忆也进向量库,供语义检索;独立事务,失败可接受
             try:
                 vec = llm.embed_texts([row["text"][:1000]])[0]
@@ -726,6 +1054,40 @@ def set_archive_status(aid: int, body: ArchiveStatusBody):
                 raise HTTPException(status_code=404, detail="记忆不存在")
             if body.status == "deprecated" and db.vector_ok():
                 cur.execute("DELETE FROM embeddings WHERE source_type='memory' AND source_id=%s", (aid,))
+    return {"ok": True}
+
+
+class ArchiveVerifyBody(BaseModel):
+    text: str | None = None
+
+
+@app.post("/api/archive/{aid}/verify", dependencies=[Depends(auth.require_login)])
+def verify_archive_item(aid: int, body: ArchiveVerifyBody):
+    today = dates.today()
+    new_text = body.text.strip() if body.text is not None else None
+    if body.text is not None and not new_text:
+        raise HTTPException(status_code=400, detail="记忆内容不能为空")
+    with db.db() as conn:
+        with conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cur:
+            cur.execute("SELECT id, text FROM archive WHERE id=%s", (aid,))
+            row = cur.fetchone()
+            if not row:
+                raise HTTPException(status_code=404, detail="记忆不存在")
+            final_text = new_text if new_text is not None else row["text"]
+            cur.execute(
+                "UPDATE archive SET text=%s, review_needed=FALSE, last_verified=%s,"
+                " updated=to_char(now() AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI:SS')"
+                " WHERE id=%s",
+                (final_text, today, aid),
+            )
+        conn.commit()
+        if new_text is not None and new_text != row["text"] and db.vector_ok():
+            try:
+                vec = llm.embed_texts([final_text[:1000]])[0]
+                store_embedding(conn, "memory", aid, final_text, vec)
+                conn.commit()
+            except Exception:
+                conn.rollback()
     return {"ok": True}
 
 
@@ -1057,9 +1419,12 @@ def _ask_keywords(question):
     return list(dict.fromkeys(tokens))
 
 
-def _select_ask_entries(conn, rows, question, max_entries=24, max_chars=40000):
+def _select_ask_entries(conn, rows, question, mood_by_date=None, max_entries=24, max_chars=40000):
     if not rows:
         return []
+    mood_by_date = mood_by_date or {}
+    matched_moods = {m for m in config.MOOD_LABELS if m in question}
+    asks_about_mood = bool(matched_moods) or any(w in question for w in ("心情", "情绪", "状态", "感受"))
     prepared = []
     for r in rows:
         text = (r["polished"] or r["raw"] or "").strip()
@@ -1099,11 +1464,17 @@ def _select_ask_entries(conn, rows, question, max_entries=24, max_chars=40000):
         kw_score = kw_hits / max(1, len(kws)) if kws else 0.0
         s_score = sem_scores.get(e["id"], 0.0)
         recency = 1.0 - (idx / max(1, len(prepared)))
-        total_score = 0.55 * s_score + 0.35 * kw_score + 0.10 * recency
+        day_mood = mood_by_date.get(e["date"], "")
+        mood_boost = 0.0
+        if day_mood and day_mood in matched_moods:
+            mood_boost = 0.45
+        elif asks_about_mood and day_mood:
+            mood_boost = 0.20
+        total_score = 0.55 * s_score + 0.35 * kw_score + 0.10 * recency + mood_boost
         scored.append((total_score, idx, e))
 
-    # Reserve up to 8 evenly-spaced chronological slots for broad thematic coverage,
-    # and fill remaining slots with top relevance-scored entries.
+    # Reserve priority slots for explicit mood-matched dates (e.g. "烦躁"),
+    # then top relevance-scored entries and evenly-spaced chronological slots.
     chosen_ids = set()
     chosen = []
     total_chars = 0
@@ -1120,6 +1491,10 @@ def _select_ask_entries(conn, rows, question, max_entries=24, max_chars=40000):
         total_chars += cost
         return True
 
+    if matched_moods:
+        for _, _, entry in sorted(scored, key=lambda x: (-x[0], x[1])):
+            if mood_by_date.get(entry["date"]) in matched_moods:
+                _try_add(entry)
     scored_sorted = sorted(scored, key=lambda x: (-x[0], x[1]))
     for _, _, entry in scored_sorted[:16]:
         _try_add(entry)
@@ -1162,39 +1537,55 @@ def ask_journals(body: AskBody):
                 (start, start, end, end),
             )
             rows = cur.fetchall()
+            cur.execute(
+                "SELECT date, mood FROM daily_moods"
+                " WHERE (%s = '' OR date >= %s) AND (%s = '' OR date <= %s)"
+                " ORDER BY date ASC",
+                (start, start, end, end),
+            )
+            mood_rows = [dict(r) for r in cur.fetchall()]
         total_in_range = len(rows)
-        if total_in_range == 0:
+        if total_in_range == 0 and not mood_rows:
             return {
                 "answered": False,
-                "answer": "在所选日期范围内还没有找到可检索的日志记录。",
+                "answer": "在所选日期范围内还没有找到可检索的日志或每日心情记录。",
                 "facts": [],
                 "interpretations": [],
                 "sources": [],
-                "limitations": "所选范围内没有日志，未调用分析。",
+                "moodSources": [],
+                "limitations": "所选范围内没有日志与自评心情，未调用分析。",
                 "coverage": {
                     "start": start,
                     "end": end,
                     "examinedCount": 0,
                     "totalInRange": 0,
+                    "moodCount": 0,
                     "mode": "empty",
                 },
             }
-        examined = _select_ask_entries(conn, rows, question)
+        mood_by_date = {m["date"]: m["mood"] for m in mood_rows}
+        entry_dates_with_entries = {r["date"] for r in rows if r["date"]}
+        examined = _select_ask_entries(conn, rows, question, mood_by_date=mood_by_date)
 
     allowed_entries = {e["id"]: {"id": e["id"], "date": e["date"], "title": e["title"]} for e in examined}
-    prompt = llm.build_ask_prompt(question, examined, (start, end), total_in_range)
+    prompt = llm.build_ask_prompt(
+        question, examined, (start, end), total_in_range,
+        mood_rows=mood_rows, entry_dates_with_entries=entry_dates_with_entries,
+    )
     try:
         reply = llm.ask_glm(prompt)
     except llm.LLMError as exc:
         msg = str(exc)
         raise HTTPException(status_code=504 if "超时" in msg else 502, detail=msg)
-    result = parser.parse_ask_result(reply, allowed_entries)
+    result = parser.parse_ask_result(reply, allowed_entries, allowed_moods=mood_by_date)
+    cov_mode = "moods_only" if total_in_range == 0 else ("full" if len(examined) == total_in_range else "sampled")
     result["coverage"] = {
         "start": start,
         "end": end,
         "examinedCount": len(examined),
         "totalInRange": total_in_range,
-        "mode": "full" if len(examined) == total_in_range else "sampled",
+        "moodCount": len(mood_rows),
+        "mode": cov_mode,
     }
     return result
 

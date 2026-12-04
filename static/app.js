@@ -495,6 +495,7 @@ var _openEntries = {};   // 展开的日志 id → true
 var _jumpToNew = false;  // 刚归档的新日志:自动展开其日期和正文
 var _activeTab = {};     // 日志 id → 当前页签(整理/复盘/记忆/画像),重渲染不弹回
 var _pendingNew = null;  // 提交后正在处理的新日志:置顶骨架卡片,完成即填充
+var _reprocessing = {};  // 日志 id → 正在重新分析的任务 id
 
 function todayKey() {
   var d = new Date();
@@ -567,7 +568,12 @@ function renderLog() {
         '<div class="efull"' + (eo ? "" : " hidden") + ">";
       var tab = _activeTab[e.id] || "整理";
       if (e.warning) card += '<div class="review-notice">' + esc(e.warning) + '</div>';
-      if (e.derivedStale) card += '<div class="review-notice">正文已修改。旧复盘、记忆和事件尚未重新核对，请勿直接沿用其中的事实。</div>';
+      if (e.derivedStale) {
+        var repBusy = !!_reprocessing[e.id];
+        card += '<div class="review-notice"><div>正文已修改。旧复盘、记忆和事件尚未重新核对，请勿直接沿用其中的事实。</div>' +
+          '<div class="row" style="margin-top:6px"><button type="button" class="btn small" data-reprocess="' + e.id + '"' +
+          (repBusy ? ' disabled' : '') + '>' + (repBusy ? '正在按修订正文重新分析…' : '按修订正文重新分析') + '</button></div></div>';
+      }
       card += '<div class="etabs">' +
         '<button' + (tab === "整理" ? ' class="active"' : "") + ' data-et="整理">整理</button>' +
         '<button' + (tab === "复盘" ? ' class="active"' : "") + ' data-et="复盘">复盘</button>' +
@@ -708,6 +714,23 @@ function renderLog() {
       };
     };
   });
+  box.querySelectorAll("[data-reprocess]").forEach(function (b) {
+    b.onclick = function () {
+      var eid = +b.dataset.reprocess;
+      if (_reprocessing[eid]) return;
+      b.disabled = true;
+      b.textContent = "正在提交重新分析…";
+      api("POST", "/api/entries/" + eid + "/reprocess").then(function (r) {
+        _reprocessing[eid] = r.jobId;
+        renderLog();
+        pollReprocess(r.jobId, eid);
+      }).catch(function (err) {
+        delete _reprocessing[eid];
+        renderLog();
+        toast(err.message);
+      });
+    };
+  });
   box.querySelectorAll("[data-del]").forEach(function (b) {
     b.onclick = function () {
       if (!confirm("删除这条日志?已确认的记忆和待办会保留。")) return;
@@ -744,6 +767,14 @@ function renderPending() {
     if (p.evi) h += '<span class="chip">来源证据:' + esc(p.evi) + "</span>";
     if (p.confidence !== null && p.confidence !== undefined) h += '<span class="chip">AI 置信度 ' + Math.round(p.confidence * 100) + "%</span>";
     if (p.note) h += '<span class="chip">' + esc(p.note) + "</span>";
+    if (p.similarArchive && p.similarArchive.length) {
+      h += '<div class="sim-box"><div class="hint" style="margin:0 0 4px">已有相近档案（直接「确认并入」会保留变化轨迹；若确属同一条可合并替代）：</div>';
+      p.similarArchive.forEach(function (sim) {
+        h += '<div class="sim-row"><div class="tx"><span class="chip acc">' + esc(sim.section) + '</span> ' + esc(sim.text) + '</div>' +
+          '<button type="button" class="btn small ghost" data-merge="' + p.id + ':' + sim.id + '">合并替代此条</button></div>';
+      });
+      h += '</div>';
+    }
     h += '<div class="row" style="margin-top:8px"><label class="hint" style="margin:0">归入</label><select data-pid="' + p.id + '">';
     SECTIONS.forEach(function (s) {
       h += '<option value="' + s + '"' + (s === p.cat ? " selected" : "") + ">" + s + "</option>";
@@ -763,6 +794,20 @@ function renderPending() {
       api("POST", "/api/pending/" + b.dataset.ok + "/confirm", { cat: cat, text: text }).then(function () {
         refreshAll();
         toast("已并入「" + cat + "」");
+      }).catch(function (err) { toast(err.message); });
+    };
+  });
+  box.querySelectorAll("[data-merge]").forEach(function (b) {
+    b.onclick = function () {
+      var parts = b.dataset.merge.split(":");
+      var pid = parts[0], aid = +parts[1];
+      var sel = box.querySelector('select[data-pid="' + pid + '"]');
+      var cat = sel ? sel.value : "长期背景";
+      var text = box.querySelector('[data-memory-text="' + pid + '"]').value.trim();
+      if (!text) { toast("记忆内容不能为空"); return; }
+      api("POST", "/api/pending/" + pid + "/confirm", { cat: cat, text: text, merge_archive_id: aid }).then(function () {
+        refreshAll();
+        toast("已合并更新档案记忆");
       }).catch(function (err) { toast(err.message); });
     };
   });
@@ -810,12 +855,19 @@ function renderProfile() {
   var p = state.profile;
   var secs = p.sections || {};
   var items = p.items || [];
+  var stats = p.sectionStats || {};
   var n = p.updated ? ' <span class="hint">更新于 ' + esc(p.updated) + "</span>" : "";
   var h = "<h2>个人核心记忆档案" + n + "</h2>";
   var any = false;
   SECTIONS.forEach(function (s) {
-    h += '<div class="profile-block"><h3>' + s + "</h3>";
+    var st = stats[s];
     var secItems = items.filter(function (i) { return i.section === s; });
+    var activeCount = st ? st.active : secItems.filter(function (i) { return i.status !== "deprecated"; }).length;
+    var inPromptCount = st ? st.inPrompt : activeCount;
+    var statTxt = activeCount
+      ? ' <span class="hint">（共 ' + activeCount + " 条，" + (inPromptCount < activeCount ? inPromptCount + " 条供 AI 参考" : "全部供 AI 参考") + "）</span>"
+      : "";
+    h += '<div class="profile-block"><h3>' + s + statTxt + "</h3>";
     if (secItems.length) {
       any = true;
       secItems.forEach(function (i) {
@@ -825,6 +877,8 @@ function renderProfile() {
         } else {
           h += "<p>" + esc(i.text) +
                (i.lastVerified ? ' <span class="hint">核证 ' + esc(i.lastVerified) + "</span>" : "") +
+               (i.inPrompt === false ? ' <span class="chip">暂未注入（超出本节容量）</span>' : "") +
+               (i.reviewNeeded ? ' <span class="chip">来源正文已修改，请复核</span> <button class="btn small ghost" data-averify="' + i.id + '">确认仍准确</button>' : "") +
                ' <button class="btn small ghost" data-adep="' + i.id + '">停用</button></p>';
           var ev = i.evidence || [];
           if (ev.length) {
@@ -842,6 +896,13 @@ function renderProfile() {
   if (!any) h += '<p class="hint">在「记忆」页确认待审核记忆后,档案会逐渐丰满起来。</p>';
   view.innerHTML = h;
   bindSourceLinks(view);
+  view.querySelectorAll("[data-averify]").forEach(function (b) {
+    b.onclick = function () {
+      api("POST", "/api/archive/" + b.dataset.averify + "/verify", {})
+        .then(function () { refreshAll(); toast("已标记复核"); })
+        .catch(function (err) { toast(err.message); });
+    };
+  });
   view.querySelectorAll("[data-adep]").forEach(function (b) {
     b.onclick = function () {
       if (!confirm("停用这条记忆?它会从 AI 的档案里移除,但保留在历史中(可恢复)。")) return;
@@ -923,16 +984,54 @@ function bindSourceLinks(box) {
   });
 }
 
+function pollReprocess(jid, eid) {
+  var t0 = Date.now();
+  var errs = 0;
+  var timer = setInterval(function () {
+    if (Date.now() - t0 > 21 * 60 * 1000) {
+      clearInterval(timer);
+      delete _reprocessing[eid];
+      renderLog();
+      toast("重新分析超时，请稍后重试");
+      return;
+    }
+    api("GET", "/api/jobs/" + encodeURIComponent(jid)).then(function (job) {
+      if (job.status === "queued" || job.status === "running") {
+        errs = 0;
+        return;
+      }
+      clearInterval(timer);
+      delete _reprocessing[eid];
+      if (job.status === "done") {
+        _openEntries[eid] = true;
+        refreshAll();
+        toast("已按修订正文重新分析");
+      } else {
+        renderLog();
+        toast(job.error || "重新分析失败");
+      }
+    }).catch(function (e) {
+      if (++errs < 3 && e.message !== "未登录") return;
+      clearInterval(timer);
+      delete _reprocessing[eid];
+      renderLog();
+      toast(e.message || "重新分析中断");
+    });
+  }, 1500);
+}
+
 function refreshJobs() {
   api('GET', '/api/jobs').then(function (jobs) {
     var box = $('unfinishedBox');
     box.hidden = !jobs.length;
     var labels = {queued: '等待处理', running: '处理中', failed: '需要重新处理'};
     box.innerHTML = '<h2>未完成记录</h2><p class="hint">以下原文已保存在服务器，换设备也能找回。</p>' + jobs.map(function (j) {
-      return '<details><summary>' + esc(j.date || j.created_at.slice(0,10)) + ' · ' + esc(labels[j.status]) + '</summary>' +
+      var isReprocess = j.target_entry_id !== null && j.target_entry_id !== undefined;
+      return '<details><summary>' + esc(j.date || j.created_at.slice(0,10)) + ' · ' + esc(labels[j.status]) +
+        (isReprocess ? '（重新分析日志 #' + esc(j.target_entry_id) + '）' : '') + '</summary>' +
         '<div class="hint">' + esc(j.mode || '日常记录') + '</div><div class="recovery-raw">' + esc(j.raw || '（仅执行快捷指令）') + '</div>' +
         '<p class="hint">' + esc(j.error || '') + '</p><div class="row">' +
-        (j.raw ? '<button class="btn small ghost" data-restore-job="' + esc(j.id) + '">取回原文</button>' : '') +
+        (j.raw && !isReprocess ? '<button class="btn small ghost" data-restore-job="' + esc(j.id) + '">取回原文</button>' : '') +
         '<button class="btn small" data-retry-job="' + esc(j.id) + '" data-status="' + j.status + '">' +
         (j.status === 'failed' ? '重新处理' : '查看处理进度') + '</button>' +
         '<button class="btn small danger" data-delete-job="' + esc(j.id) + '">删除</button></div></details>';
@@ -1294,13 +1393,19 @@ function computeAskRange(preset, customStart, customEnd, refDate) {
   return { start: "", end: "" };
 }
 
-function renderCitationButtons(ids, byId) {
-  if (!ids || !ids.length) return "";
-  return '<span class="ask-cites">' + ids.map(function (id) {
+function renderCitationButtons(ids, byId, moodDates) {
+  var parts = [];
+  (ids || []).forEach(function (id) {
     var info = byId[id] || {};
     var label = (info.date ? esc(info.date) + " " : "") + "#" + esc(id);
-    return '<button type="button" class="btn ghost small source-link" data-source="' + esc(id) + '">' + label + "</button>";
-  }).join("") + "</span>";
+    parts.push('<button type="button" class="btn ghost small source-link" data-source="' + esc(id) + '">' + label + "</button>");
+  });
+  (moodDates || []).forEach(function (d) {
+    var m = state.moods[d] || "";
+    var emoji = m ? (MOOD_EMOJI[m] || "") + " " : "";
+    parts.push('<button type="button" class="btn ghost small mood-cite" data-mood-date="' + esc(d) + '">' + emoji + esc(d) + "</button>");
+  });
+  return parts.length ? '<span class="ask-cites">' + parts.join("") + "</span>" : "";
 }
 
 function renderAskResult(res) {
@@ -1310,18 +1415,19 @@ function renderAskResult(res) {
   var byId = {};
   (res.sources || []).forEach(function (s) { byId[s.id] = s; });
   var scope = (cov.start || "最早") + " 至 " + (cov.end || "最新");
-  var modeLabel = cov.mode === "empty" ? "无记录" : (cov.mode === "full" ? "完整覆盖" : "按相关性与时间抽样覆盖");
+  var modeLabel = cov.mode === "empty" ? "无记录" : (cov.mode === "moods_only" ? "仅自评心情" : (cov.mode === "full" ? "完整覆盖" : "按相关性与时间抽样覆盖"));
   var h = '<div class="ask-coverage">检索范围：' + esc(scope) +
     " · 已核对 " + esc(cov.examinedCount || 0) + " / " + esc(cov.totalInRange || 0) +
-    " 篇日志（" + esc(modeLabel) + "）</div>";
+    " 篇日志" + (cov.moodCount ? ("，并检索 " + esc(cov.moodCount) + " 条每日心情") : "") +
+    "（" + esc(modeLabel) + "）</div>";
 
   h += '<div class="ask-section"><h4>回答</h4><div class="ask-claim">' +
     esc(res.answer || "未找到足够依据回答该问题。").replace(/\n/g, "<br>") + "</div></div>";
 
   if (res.facts && res.facts.length) {
-    h += '<div class="ask-section"><h4>明确事实（日志原文依据）</h4>';
+    h += '<div class="ask-section"><h4>明确事实（日志与自评心情依据）</h4>';
     res.facts.forEach(function (f) {
-      h += '<div class="ask-claim">· ' + esc(f.text) + renderCitationButtons(f.entryIds, byId) + "</div>";
+      h += '<div class="ask-claim">· ' + esc(f.text) + renderCitationButtons(f.entryIds, byId, f.moodDates) + "</div>";
     });
     h += "</div>";
   }
@@ -1329,7 +1435,7 @@ function renderAskResult(res) {
   if (res.interpretations && res.interpretations.length) {
     h += '<div class="ask-section"><h4>试探性解读（供参考）</h4>';
     res.interpretations.forEach(function (it) {
-      h += '<div class="ask-claim">· ' + esc(it.text) + renderCitationButtons(it.entryIds, byId) + "</div>";
+      h += '<div class="ask-claim">· ' + esc(it.text) + renderCitationButtons(it.entryIds, byId, it.moodDates) + "</div>";
     });
     h += "</div>";
   }
@@ -1346,8 +1452,27 @@ function renderAskResult(res) {
       }).join("") + "</div></div>";
   }
 
+  if (res.moodSources && res.moodSources.length) {
+    h += '<div class="ask-section"><h4>引用每日心情</h4><div class="row">' +
+      res.moodSources.map(function (ms) {
+        var emoji = MOOD_EMOJI[ms.mood] || "";
+        return '<button type="button" class="btn ghost small mood-cite" data-mood-date="' + esc(ms.date) + '">' +
+          esc(ms.date) + " " + esc(emoji + " " + ms.mood) + "</button>";
+      }).join("") + "</div></div>";
+  }
+
   box.innerHTML = h;
   bindSourceLinks(box);
+  box.querySelectorAll("[data-mood-date]").forEach(function (b) {
+    b.onclick = function () {
+      var d = b.dataset.moodDate;
+      state.selectedDate = d;
+      loadCalendar(d.slice(0, 7));
+      renderLog();
+      var cal = $("calendarCard");
+      if (cal && cal.scrollIntoView) cal.scrollIntoView({ block: "start" });
+    };
+  });
 }
 
 $("askRange").addEventListener("change", function () {

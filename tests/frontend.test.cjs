@@ -209,3 +209,54 @@ test('all scenery entries have matching webp files',()=>{
     assert.ok(fs.existsSync('static/scenery/' + f + '.webp'), 'Missing scenery webp: ' + f);
   }
 });
+
+test('derivedStale entry renders reprocess button and profile shows capacity and review flags',()=>{
+  const {context:c,element:e}=harness();
+  c.state.entries=[{id:42,date:'2026-12-01',polished:'# 修订\n我不想退组',derivedStale:true}];
+  c.renderLog();
+  assert.match(e('logList').innerHTML,/data-reprocess="42"/);
+  assert.match(e('logList').innerHTML,/按修订正文重新分析/);
+
+  c.state.profile={
+    updated:'2026-12-04',
+    sectionStats:{'长期背景':{active:18,inPrompt:15,cap:15}},
+    sections:{'长期背景':['背景1']},
+    items:[
+      {id:1,section:'长期背景',text:'旧事实',status:'active',inPrompt:false,reviewNeeded:true,sources:[42]},
+    ]
+  };
+  c.renderProfile();
+  const ph=e('profileView').innerHTML;
+  assert.match(ph,/共 18 条，15 条供 AI 参考/);
+  assert.match(ph,/暂未注入（超出本节容量）/);
+  assert.match(ph,/来源正文已修改，请复核/);
+  assert.match(ph,/data-averify="1"/);
+});
+
+test('pending memory renders similarArchive side-by-side merge option and ask renders mood citations',()=>{
+  const {context:c,element:e}=harness();
+  c.state.pending=[{
+    id:5,text:'最近不想独处',cat:'近期变化',src:10,evi:'中',
+    similarArchive:[{id:2,section:'长期偏好',text:'喜欢独处'}]
+  }];
+  c.renderPending();
+  const pendHtml=e('pendList').innerHTML;
+  assert.match(pendHtml,/已有相近档案/);
+  assert.match(pendHtml,/data-merge="5:2"/);
+  assert.match(pendHtml,/data-ok="5"/);
+
+  c.state.moods={'2026-12-02':'烦躁'};
+  c.renderAskResult({
+    answered:true,
+    answer:'12月2日标记了烦躁，当天没有日记。',
+    facts:[{text:'12月2日标记了 😣 烦躁，当天没有日记',entryIds:[],moodDates:['2026-12-02']}],
+    interpretations:[],
+    sources:[],
+    moodSources:[{date:'2026-12-02',mood:'烦躁'}],
+    coverage:{start:'2026-12-01',end:'2026-12-04',examinedCount:0,totalInRange:0,moodCount:1,mode:'moods_only'}
+  });
+  const askHtml=e('askResult').innerHTML;
+  assert.match(askHtml,/并检索 1 条每日心情/);
+  assert.match(askHtml,/data-mood-date="2026-12-02"/);
+  assert.match(askHtml,/引用每日心情/);
+});

@@ -34,8 +34,8 @@ def _translate_sql(sql, params):
     # Replace PostgreSQL specific expressions for SQLite execution
     s = re.sub(r"to_char\(now\(\)\s+AT\s+TIME\s+ZONE\s+'Asia/Shanghai',\s*'YYYY-MM-DD HH24:MI:SS'\)",
                "strftime('%Y-%m-%d %H:%M:%S', 'now', '+8 hours')", s)
-    s = re.sub(r"\(now\(\)\s+AT\s+TIME\s+ZONE\s+'Asia/Shanghai'\)\s*-\s*INTERVAL\s*'20 minutes'",
-               "datetime('now', '+8 hours', '-20 minutes')", s)
+    s = re.sub(r"\(now\(\)\s+AT\s+TIME\s+ZONE\s+'Asia/Shanghai'\)\s*-\s*INTERVAL\s*'(\d+)\s+(minute|minutes|second|seconds)'",
+               lambda m: f"datetime('now', '+8 hours', '-{m.group(1)} {m.group(2)}')", s)
     s = re.sub(r"now\(\)\s+AT\s+TIME\s+ZONE\s+'Asia/Shanghai'",
                "datetime('now', '+8 hours')", s)
     s = re.sub(r"::timestamp", "", s)
@@ -51,6 +51,16 @@ def _translate_sql(sql, params):
     idx = 0
     i = 0
     while i < len(s):
+        if s[i:i+20].upper() == "%S = ANY(SOURCE_ENTR":
+            m_any = re.match(r"%s\s*=\s*ANY\(([A-Za-z_][A-Za-z0-9_]*)\)", s[i:], flags=re.IGNORECASE)
+            if m_any:
+                col = m_any.group(1)
+                v = args[idx]
+                idx += 1
+                out.append(f"CONTAINS_INT({col}, ?)")
+                new_args.append(v)
+                i += len(m_any.group(0))
+                continue
         if s[i:i+9].upper() == "= ANY(%S)":
             val = list(args[idx] or [])
             idx += 1
@@ -78,7 +88,7 @@ def _translate_sql(sql, params):
 
     # Convert PostgreSQL regex operator `date ~ '...'` to REGEXP
     s = re.sub(r"(\w+)\s*~\s*('[^']*')", r"\1 REGEXP \2", s)
-    # Remove FOR UPDATE
+    s = re.sub(r"\b(\w+)\.(\w+)\s*::\s*timestamp\b", r"\1.\2", s)
     s = re.sub(r"\s+FOR\s+UPDATE\b", "", s, flags=re.IGNORECASE)
     # Remove ORDER BY boolean expressions if needed or keep SQLite compatible
     s = s.replace("ORDER BY status='active' DESC, id DESC", "ORDER BY (status='active') DESC, id DESC")
@@ -157,6 +167,7 @@ def _make_sqlite_db():
     conn = sqlite3.connect(":memory:", check_same_thread=False)
     conn.create_function("REGEXP", 2, lambda pat, val: 1 if (val is not None and re.search(pat, str(val))) else 0)
     conn.create_function("STRPOS", 2, lambda haystack, needle: (str(haystack).find(str(needle)) + 1) if (haystack is not None and needle is not None) else 0)
+    conn.create_function("CONTAINS_INT", 2, lambda arr, val: 1 if (arr and val in json.loads(arr)) else 0)
     conn.executescript("""
     CREATE TABLE entries (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -176,6 +187,7 @@ def _make_sqlite_db():
       llm_reply TEXT DEFAULT '',
       prompt_version TEXT DEFAULT '',
       model TEXT DEFAULT '',
+      content_version INTEGER NOT NULL DEFAULT 1,
       processing_warning TEXT DEFAULT '',
       derived_stale INTEGER DEFAULT 0,
       created_at TEXT DEFAULT (strftime('%Y-%m-%d %H:%M:%S', 'now', '+8 hours'))
@@ -199,7 +211,8 @@ def _make_sqlite_db():
       source_entries TEXT DEFAULT '[]',
       confidence REAL,
       last_verified TEXT DEFAULT '',
-      status TEXT DEFAULT 'active'
+      status TEXT DEFAULT 'active',
+      review_needed INTEGER DEFAULT 0
     );
     CREATE TABLE jobs (
       id TEXT PRIMARY KEY,
@@ -209,6 +222,9 @@ def _make_sqlite_db():
       raw TEXT DEFAULT '',
       mode TEXT DEFAULT '',
       entry_id INTEGER,
+      target_entry_id INTEGER,
+      expected_version INTEGER,
+      worker_id TEXT DEFAULT '',
       preview TEXT DEFAULT '',
       date TEXT DEFAULT '',
       attempt INTEGER NOT NULL DEFAULT 0,
@@ -246,6 +262,12 @@ def _make_sqlite_db():
       date TEXT PRIMARY KEY,
       mood TEXT NOT NULL,
       updated_at TEXT DEFAULT (strftime('%Y-%m-%d %H:%M:%S', 'now', '+8 hours'))
+    );
+    CREATE TABLE worker_leases (
+      worker_id TEXT PRIMARY KEY,
+      started_at TEXT DEFAULT (strftime('%Y-%m-%d %H:%M:%S', 'now', '+8 hours')),
+      last_seen TEXT DEFAULT (strftime('%Y-%m-%d %H:%M:%S', 'now', '+8 hours')),
+      stopped INTEGER DEFAULT 0
     );
     """)
     return conn
@@ -503,6 +525,255 @@ class EndpointFeatureTests(unittest.TestCase):
             res = self.client.post("/api/process", json={"raw": "原文", "mode": "/只润色", "date": "2026-12-02"})
         job = self.client.get("/api/jobs/" + res.json()["jobId"]).json()
         self.assertEqual(job["entry"]["adviceRefs"], [])
+
+    def test_hidden_old_goals_never_injected_into_prompt(self):
+        self.client.post("/api/goals", json={"title": "旧隐藏目标不应该被注入"})
+        self.sqlite_conn.execute(
+            "INSERT INTO archive(section, text, status) VALUES('当前目标', '本人确认的档案目标', 'active')"
+        )
+        self.sqlite_conn.commit()
+        with patch.object(llm, "call_glm", return_value=json.dumps({"polished": "# 今天\n正文"}, ensure_ascii=False)) as mock_call:
+            self.client.post("/api/process", json={"raw": "今天继续推进实验", "date": "2026-12-04"})
+        prompt = mock_call.call_args.args[0]
+        self.assertNotIn("旧隐藏目标不应该被注入", prompt)
+        self.assertNotIn("# 我的活跃目标", prompt)
+        self.assertIn("本人确认的档案目标", prompt)
+
+    def test_reprocess_revised_entry_updates_derived_flags_archive_and_guards_race(self):
+        ref_id = self._insert_entry("2026-11-15", "十一月讨论", "# 十一月讨论\n组会后有些犹豫。")
+        initial_reply = json.dumps({
+            "polished": "# 今日决定\n我想退组。",
+            "summary": {"theme": "退组想法", "points": ["考虑退组"]},
+            "understanding": "看到你压力很大。",
+            "advice": [{"observation": "想退组", "suggestion": "先整理交接清单。", "purpose": "明确步骤"}],
+            "memories": [{"text": "计划申请退组", "category": "当前目标"}, {"text": "最近压力较大", "category": "近期变化"}],
+            "events": [{"title": "决定退组", "date": "2026-12-04", "type": "decision", "importance": 4}],
+        }, ensure_ascii=False)
+        with patch.object(llm, "call_glm", return_value=initial_reply):
+            jid = self.client.post("/api/process", json={"raw": "我想退租语音误识别", "date": "2026-12-04"}).json()["jobId"]
+        eid = self.client.get("/api/jobs/" + jid).json()["entryId"]
+
+        # Confirm first pending memory into archive; leave second pending
+        pends = self.client.get("/api/pending").json()
+        p_confirm = [p for p in pends if p["text"] == "计划申请退组"][0]
+        self.client.post(f"/api/pending/{p_confirm['id']}/confirm", json={"cat": "当前目标"})
+
+        # Correct negation in polished -> derivedStale=True, archive flagged reviewNeeded=True
+        self.assertEqual(self.client.patch(f"/api/entries/{eid}", json={"polished": "# 今日决定\n我不想退组。"}).status_code, 200)
+        prof = self.client.get("/api/profile").json()
+        self.assertTrue(prof["items"][0]["reviewNeeded"])
+
+        # Reprocess updates same entry, preserves raw and revised polished, updates pending & events, verifies refs
+        re_reply = json.dumps({
+            "polished": "# AI如果擅自改写不应覆盖用户修订正文",
+            "summary": {"theme": "继续留组", "points": ["明确不想退组"]},
+            "understanding": "看到你其实还想留下来完成课题。",
+            "advice": [{"observation": "不想退组", "suggestion": "和导师对齐下周实验安排。", "purpose": "稳住节奏",
+                        "references": [{"entry_id": ref_id, "date": "2026-11-15"}]}],
+            "memories": [{"text": "决定继续留在课题组", "category": "当前目标"}],
+            "events": [{"title": "明确继续留组", "date": "2026-12-04", "type": "decision", "importance": 4}],
+        }, ensure_ascii=False)
+        with patch.object(llm, "call_glm", return_value=re_reply):
+            rjob = self.client.post(f"/api/entries/{eid}/reprocess").json()["jobId"]
+        rstatus = self.client.get("/api/jobs/" + rjob).json()
+        self.assertEqual(rstatus["status"], "done")
+        updated = self.client.get(f"/api/entries/{eid}").json()
+        self.assertEqual(updated["raw"], "我想退租语音误识别")
+        self.assertEqual(updated["polished"], "# 今日决定\n我不想退组。")
+        self.assertFalse(updated["derivedStale"])
+        self.assertEqual(updated["adviceRefs"][0]["id"], ref_id)
+        new_pends = self.client.get("/api/pending").json()
+        self.assertEqual([p["text"] for p in new_pends], ["决定继续留在课题组"])
+        new_events = self.client.get("/api/events").json()
+        self.assertEqual([ev["title"] for ev in new_events], ["明确继续留组"])
+
+        # Confirmed archive item remains flagged reviewNeeded until user verifies
+        self.assertTrue(self.client.get("/api/profile").json()["items"][0]["reviewNeeded"])
+        aid = self.client.get("/api/profile").json()["items"][0]["id"]
+        self.assertEqual(self.client.post(f"/api/archive/{aid}/verify", json={"text": "经复核：继续留组"}).status_code, 200)
+        self.assertFalse(self.client.get("/api/profile").json()["items"][0]["reviewNeeded"])
+
+        # Race guard: if user edits polished while reprocess is generating, stale result must NOT overwrite
+        self.client.patch(f"/api/entries/{eid}", json={"polished": "# 第二版\n暂时休整一周。"})
+        def edit_during_llm(*args, **kwargs):
+            self.client.patch(f"/api/entries/{eid}", json={"polished": "# 第三版\n改成明天继续。"})
+            return re_reply
+        with patch.object(llm, "call_glm", side_effect=edit_during_llm):
+            race_jid = self.client.post(f"/api/entries/{eid}/reprocess").json()["jobId"]
+        race_job = self.client.get("/api/jobs/" + race_jid).json()
+        self.assertEqual(race_job["status"], "failed")
+        self.assertIn("再次修改", race_job["error"])
+        final_entry = self.client.get(f"/api/entries/{eid}").json()
+        self.assertEqual(final_entry["polished"], "# 第三版\n改成明天继续。")
+        self.assertTrue(final_entry["derivedStale"])
+
+    def test_worker_lease_reaps_dead_worker_quickly_and_protects_live_peer(self):
+        # Stopped worker's job becomes retryable immediately, while live peer's job stays running
+        self.sqlite_conn.execute(
+            "INSERT INTO worker_leases(worker_id, last_seen, stopped) VALUES('dead-w', strftime('%Y-%m-%d %H:%M:%S', 'now', '+8 hours'), 1)"
+        )
+        self.sqlite_conn.execute(
+            "INSERT INTO worker_leases(worker_id, last_seen, stopped) VALUES('stale-w', strftime('%Y-%m-%d %H:%M:%S', 'now', '+8 hours', '-120 seconds'), 0)"
+        )
+        self.sqlite_conn.execute(
+            "INSERT INTO worker_leases(worker_id, last_seen, stopped) VALUES('live-w', strftime('%Y-%m-%d %H:%M:%S', 'now', '+8 hours'), 0)"
+        )
+        self.sqlite_conn.execute(
+            "INSERT INTO jobs(id, status, raw, mode, date, worker_id) VALUES('job-dead', 'running', '中断原文1', '', '2026-12-04', 'dead-w')"
+        )
+        self.sqlite_conn.execute(
+            "INSERT INTO jobs(id, status, raw, mode, date, worker_id) VALUES('job-stale', 'queued', '中断原文2', '', '2026-12-04', 'stale-w')"
+        )
+        self.sqlite_conn.execute(
+            "INSERT INTO jobs(id, status, raw, mode, date, worker_id) VALUES('job-live', 'running', '并存活跃原文', '', '2026-12-04', 'live-w')"
+        )
+        self.sqlite_conn.commit()
+
+        jobs = {j["id"]: j for j in self.client.get("/api/jobs").json()}
+        self.assertEqual(jobs["job-dead"]["status"], "failed")
+        self.assertEqual(jobs["job-stale"]["status"], "failed")
+        self.assertEqual(jobs["job-live"]["status"], "running")
+
+        # Retrying dead job produces exactly one entry
+        with patch.object(llm, "call_glm", return_value=json.dumps({"polished": "# 重试成功\n正文"}, ensure_ascii=False)):
+            self.assertEqual(self.client.post("/api/jobs/job-dead/retry").status_code, 200)
+        self.assertEqual(self.client.get("/api/jobs/job-dead").json()["status"], "done")
+        self.assertEqual(self.sqlite_conn.execute("SELECT COUNT(*) FROM entries").fetchone()[0], 1)
+
+    def test_restore_check_verifies_moods_and_shifted_advice_refs_twice(self):
+        from tools.restore_check import verify_restore_equivalence
+        e1 = self._insert_entry("2026-10-01", "第一篇原文", "# 一号\n内容")
+        e2 = self._insert_entry("2026-10-05", "第二篇原文", "# 二号\n内容", advice_refs=[{"id": e1, "date": "2026-10-01", "title": "一号"}])
+        self.client.put("/api/moods/2026-10-02", json={"mood": "烦躁"})
+        self.client.put("/api/moods/2026-10-05", json={"mood": "愉快"})
+        backup = self.client.get("/api/export/json").json()
+
+        # Deliberately shift restored entry IDs by inserting then deleting gaps before import
+        self.sqlite_conn.executescript("DELETE FROM entries; DELETE FROM daily_moods;")
+        self.sqlite_conn.execute("INSERT INTO entries(id, date, raw, polished) VALUES(77, '2000-01-01', 'tmp', 'tmp')")
+        self.sqlite_conn.execute("DELETE FROM entries WHERE id=77")
+        self.sqlite_conn.commit()
+
+        self.assertEqual(self.client.post("/api/import", json=backup).status_code, 200)
+        first = self.client.get("/api/export/json").json()
+        self.assertEqual(self.client.post("/api/import", json=backup).status_code, 200)
+        second = self.client.get("/api/export/json").json()
+        self.assertNotEqual({e["id"] for e in first["entries"]}, {e1, e2})
+        verify_restore_equivalence(backup, first, second)
+
+    def test_long_entry_tail_preserved_in_embedding_and_ask_context(self):
+        tail_decision = "经过通宵排查，最终决定改用稀疏注意力方案。"
+        long_raw = "前面是大量实验细节。" * 180 + "\n" + tail_decision
+        long_polished = "# 架构排查\n" + ("前面是整理后的实验记录。" * 180) + "\n" + tail_decision
+        embed_inputs = []
+        stored_contents = []
+
+        def fake_embed(texts):
+            embed_inputs.extend(texts)
+            return [[0.2, 0.2, 0.2, 0.2] for _ in texts]
+
+        def fake_store(conn, stype, sid, content, vec):
+            stored_contents.append((stype, sid, content))
+
+        with patch.object(db, "VECTOR_OK", True), \
+             patch.object(llm, "embed_texts", side_effect=fake_embed), \
+             patch.object(main, "store_embedding", side_effect=fake_store), \
+             patch.object(main, "search_related", return_value=[]), \
+             patch.object(llm, "call_glm", return_value=json.dumps({"polished": long_polished}, ensure_ascii=False)):
+            jid = self.client.post("/api/process", json={"raw": long_raw, "date": "2026-12-03"}).json()["jobId"]
+        eid = self.client.get("/api/jobs/" + jid).json()["entryId"]
+        # Final polished head+tail was embedded (not raw's query_vec) and stored excerpt keeps the tail decision
+        self.assertTrue(any(tail_decision in inp and "架构排查" in inp for inp in embed_inputs))
+        self.assertIn(tail_decision, stored_contents[-1][2])
+
+        # With >24 entries, Ask My Journals still retrieves the long entry and delivers the tail decision to ask_glm
+        for d in range(1, 26):
+            self._insert_entry(f"2026-11-{d:02d}", f"普通流水 {d}", f"# 普通 {d}\n今天散步。")
+        with patch.object(main, "_select_ask_entries", wraps=main._select_ask_entries), \
+             patch.object(llm, "ask_glm", return_value=json.dumps({
+                 "answered": True, "answer": "决定改用稀疏注意力。",
+                 "facts": [{"text": tail_decision, "entry_ids": [eid]}],
+                 "interpretations": [], "limitations": ""
+             }, ensure_ascii=False)) as mock_ask:
+            # Force semantic hit on eid or keyword match via paraphrased words
+            res = self.client.post("/api/ask", json={"question": "关于注意力方案我最后做了什么决定？"})
+        self.assertEqual(res.status_code, 200)
+        self.assertIn(tail_decision, mock_ask.call_args.args[0])
+
+    def test_archive_section_priorities_and_similar_memory_merge(self):
+        # 近期变化 prioritizes most recent last_verified; 长期背景 prioritizes evidence count
+        for i in range(1, 11):
+            self.sqlite_conn.execute(
+                "INSERT INTO archive(section, text, last_verified, updated) VALUES('近期变化', ?, ?, ?)",
+                (f"变化-{i:02d}", f"2026-11-{i:02d}", f"2026-11-{i:02d} 10:00:00"),
+            )
+        for i in range(1, 18):
+            srcs = [1, 2, 3] if i == 17 else [1]
+            self.sqlite_conn.execute(
+                "INSERT INTO archive(section, text, source_entries, confidence, last_verified) VALUES('长期背景', ?, ?, ?, ?)",
+                (f"背景-{i:02d}", json.dumps(srcs), 0.95 if i == 17 else 0.5, "2026-11-01"),
+            )
+        self.sqlite_conn.commit()
+        prof = self.client.get("/api/profile").json()
+        self.assertEqual(prof["sectionStats"]["近期变化"], {"active": 10, "inPrompt": 8, "cap": 8})
+        self.assertEqual(prof["sectionStats"]["长期背景"], {"active": 17, "inPrompt": 15, "cap": 15})
+        with db.db() as conn:
+            prompt_secs = db.archive_sections(conn, for_prompt=True)["sections"]
+        self.assertIn("变化-10", prompt_secs["近期变化"])
+        self.assertNotIn("变化-01", prompt_secs["近期变化"])
+        self.assertIn("背景-17", prompt_secs["长期背景"])
+
+        # Similar archive suggestion + optional merge
+        self.sqlite_conn.execute("INSERT INTO archive(section, text, source_entries) VALUES('长期偏好', '喜欢独处', '[1]')")
+        aid = self.sqlite_conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+        self.sqlite_conn.execute("INSERT INTO pending_memories(text, cat, src_entry, status) VALUES('最近不想独处', '近期变化', 2, 'pending')")
+        pid = self.sqlite_conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+        self.sqlite_conn.commit()
+        pending = self.client.get("/api/pending").json()
+        self.assertTrue(any(s["id"] == aid for s in pending[0]["similarArchive"]))
+        # Merge into existing archive item carries over provenance
+        self.assertEqual(self.client.post(f"/api/pending/{pid}/confirm",
+                                          json={"cat": "近期变化", "text": "曾喜欢独处，近期不想独处", "merge_archive_id": aid}).status_code, 200)
+        merged_row = self.sqlite_conn.execute("SELECT section, text, source_entries FROM archive WHERE id=?", (aid,)).fetchone()
+        self.assertEqual(merged_row[0], "近期变化")
+        self.assertEqual(merged_row[1], "曾喜欢独处，近期不想独处")
+        self.assertEqual(json.loads(merged_row[2]), [1, 2])
+
+    def test_ask_my_journals_includes_moods_even_without_entries(self):
+        # Mood-only date range (0 entries, 1 self-reported mood) must NOT short-circuit to empty
+        self.client.put("/api/moods/2026-12-02", json={"mood": "烦躁"})
+        mood_only_reply = json.dumps({
+            "answered": True,
+            "answer": "12 月 2 日，你标记了 😣 烦躁，当天没有日记。",
+            "facts": [{"text": "12 月 2 日，你标记了 😣 烦躁，当天没有日记", "entry_ids": [], "mood_dates": ["2026-12-02"]}],
+            "interpretations": [],
+            "limitations": "当天未写日记正文，无法了解具体原因。",
+        }, ensure_ascii=False)
+        with patch.object(llm, "ask_glm", return_value=mood_only_reply) as mock_ask:
+            res = self.client.post("/api/ask", json={"question": "这个月哪天烦躁？", "start": "2026-12-01", "end": "2026-12-04"})
+        self.assertEqual(res.status_code, 200)
+        data = res.json()
+        self.assertTrue(data["answered"])
+        self.assertEqual(data["coverage"]["mode"], "moods_only")
+        self.assertEqual(data["coverage"]["moodCount"], 1)
+        self.assertEqual(data["facts"][0]["moodDates"], ["2026-12-02"])
+        self.assertEqual(data["moodSources"], [{"date": "2026-12-02", "mood": "烦躁"}])
+        self.assertIn("当天没有日记", mock_ask.call_args.args[0])
+
+        # With >24 entries, asking about "烦躁" still guarantees the 烦躁 day's entry is selected
+        irritable_eid = self._insert_entry("2026-11-18", "当天写了实验卡住", "# 十八号\n实验卡住了一天。")
+        self.client.put("/api/moods/2026-11-18", json={"mood": "烦躁"})
+        for d in range(1, 28):
+            if d != 18:
+                self._insert_entry(f"2026-11-{d:02d}", f"平静日常 {d}", f"# {d}号\n一切正常。")
+        with patch.object(llm, "ask_glm", return_value=json.dumps({
+            "answered": True, "answer": "11月18日烦躁，当天写了实验卡住。",
+            "facts": [{"text": "11月18日标记烦躁并记录实验卡住", "entry_ids": [irritable_eid], "mood_dates": ["2026-11-18"]}],
+            "interpretations": [], "limitations": ""
+        }, ensure_ascii=False)) as mock_ask2:
+            res2 = self.client.post("/api/ask", json={"question": "十一月哪些天烦躁，当时写了什么？", "start": "2026-11-01", "end": "2026-11-30"})
+        self.assertEqual(res2.status_code, 200)
+        self.assertIn(f"[日志 #{irritable_eid}]", mock_ask2.call_args.args[0])
 
     def test_moods_calendar_and_backup_compatibility(self):
         # Allow mood without any journal entry (including past dates)

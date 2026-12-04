@@ -483,10 +483,12 @@ def verify_advice_refs(parsed, allowed_entries):
     return verified
 
 
-def parse_ask_result(text, allowed_entries):
-    """解析『问问我的日志』JSON 输出，严格校验引用 ID 与事实/推断区分。"""
+def parse_ask_result(text, allowed_entries, allowed_moods=None):
+    """解析『问问我的日志』JSON 输出，严格校验引用 ID 与自评心情日期，区分事实与推断。"""
     allowed = allowed_entries or {}
     allowed_ids = set(allowed.keys())
+    moods = allowed_moods or {}
+    allowed_dates = set(moods.keys())
     d = _extract_json(text or "", required_keys=("answer", "answered", "facts", "interpretations"))
     if not isinstance(d, dict):
         return {
@@ -495,6 +497,7 @@ def parse_ask_result(text, allowed_entries):
             "facts": [],
             "interpretations": [],
             "sources": [],
+            "moodSources": [],
             "limitations": "模型输出格式异常，未采信任何未验证结论。",
         }
 
@@ -502,12 +505,13 @@ def parse_ask_result(text, allowed_entries):
     answer = _sanitize_entry_refs_in_text(raw_answer, allowed_ids)
     limitations = _sanitize_entry_refs_in_text(str(d.get("limitations") or "").strip(), allowed_ids)
 
-    def _clean_claims(items, require_valid_id=False):
+    def _clean_claims(items, require_evidence=False):
         out = []
         for item in _array(items):
             if isinstance(item, str):
                 txt = _sanitize_entry_refs_in_text(item.strip(), allowed_ids)
                 eids = [int(m.group(1)) for m in _ENTRY_REF_RE.finditer(item) if int(m.group(1)) in allowed_ids]
+                mdates = []
             elif isinstance(item, dict):
                 raw_txt = str(item.get("text") or "").strip()
                 txt = _sanitize_entry_refs_in_text(raw_txt, allowed_ids)
@@ -520,23 +524,32 @@ def parse_ask_result(text, allowed_entries):
                     eid = int(m.group(1))
                     if eid in allowed_ids and eid not in eids:
                         eids.append(eid)
+                mdates = []
+                for raw_d in _array(item.get("mood_dates") or item.get("moodDates")):
+                    vd = valid_date(str(raw_d).strip()) if raw_d is not None else ""
+                    if vd and vd in allowed_dates and vd not in mdates:
+                        mdates.append(vd)
             else:
                 continue
             if not txt:
                 continue
-            if require_valid_id and not eids:
+            if require_evidence and not eids and not mdates:
                 continue
-            out.append({"text": txt, "entryIds": eids})
+            out.append({"text": txt, "entryIds": eids, "moodDates": mdates})
         return out
 
-    facts = _clean_claims(d.get("facts"), require_valid_id=True)
-    interpretations = _clean_claims(d.get("interpretations"), require_valid_id=False)
+    facts = _clean_claims(d.get("facts"), require_evidence=True)
+    interpretations = _clean_claims(d.get("interpretations"), require_evidence=False)
 
     cited_ids = []
+    cited_dates = []
     for c in facts + interpretations:
         for eid in c["entryIds"]:
             if eid not in cited_ids:
                 cited_ids.append(eid)
+        for md in c["moodDates"]:
+            if md not in cited_dates:
+                cited_dates.append(md)
     for m in _ENTRY_REF_RE.finditer(raw_answer):
         eid = int(m.group(1))
         if eid in allowed_ids and eid not in cited_ids:
@@ -546,14 +559,19 @@ def parse_ask_result(text, allowed_entries):
         {"id": eid, "date": allowed[eid].get("date") or "", "title": allowed[eid].get("title") or ""}
         for eid in cited_ids if eid in allowed
     ]
+    mood_sources = [
+        {"date": md, "mood": moods[md]}
+        for md in cited_dates if md in moods
+    ]
     answered = bool(d.get("answered")) and bool(answer or facts or interpretations)
     if not answered and not answer:
-        answer = "在所选时间范围的日志中，没有找到足够依据来回答这个问题。"
+        answer = "在所选时间范围的日志和心情记录中，没有找到足够依据来回答这个问题。"
     return {
         "answered": answered,
         "answer": answer,
         "facts": facts,
         "interpretations": interpretations,
         "sources": sources,
+        "moodSources": mood_sources,
         "limitations": limitations,
     }

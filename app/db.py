@@ -27,6 +27,7 @@ CREATE TABLE IF NOT EXISTS entries (
   llm_reply TEXT DEFAULT '',
   prompt_version TEXT DEFAULT '',
   model TEXT DEFAULT '',
+  content_version INTEGER NOT NULL DEFAULT 1,
   created_at TEXT DEFAULT (to_char(now() AT TIME ZONE 'Asia/Shanghai', 'YYYY-MM-DD HH24:MI:SS'))
 );
 CREATE TABLE IF NOT EXISTS pending_memories (
@@ -48,7 +49,8 @@ CREATE TABLE IF NOT EXISTS archive (
   source_entries INTEGER[] DEFAULT '{}',
   confidence REAL,
   last_verified TEXT DEFAULT '',
-  status TEXT DEFAULT 'active'
+  status TEXT DEFAULT 'active',
+  review_needed BOOLEAN DEFAULT FALSE
 );
 CREATE TABLE IF NOT EXISTS jobs (
   id TEXT PRIMARY KEY,
@@ -58,6 +60,9 @@ CREATE TABLE IF NOT EXISTS jobs (
   raw TEXT DEFAULT '',
   mode TEXT DEFAULT '',
   entry_id INTEGER,
+  target_entry_id INTEGER,
+  expected_version INTEGER,
+  worker_id TEXT DEFAULT '',
   created_at TEXT DEFAULT (to_char(now() AT TIME ZONE 'Asia/Shanghai', 'YYYY-MM-DD HH24:MI:SS')),
   updated_at TEXT DEFAULT (to_char(now() AT TIME ZONE 'Asia/Shanghai', 'YYYY-MM-DD HH24:MI:SS'))
 );
@@ -92,6 +97,12 @@ CREATE TABLE IF NOT EXISTS daily_moods (
   date TEXT PRIMARY KEY,
   mood TEXT NOT NULL,
   updated_at TEXT DEFAULT (to_char(now() AT TIME ZONE 'Asia/Shanghai', 'YYYY-MM-DD HH24:MI:SS'))
+);
+CREATE TABLE IF NOT EXISTS worker_leases (
+  worker_id TEXT PRIMARY KEY,
+  started_at TEXT DEFAULT (to_char(now() AT TIME ZONE 'Asia/Shanghai', 'YYYY-MM-DD HH24:MI:SS')),
+  last_seen TEXT DEFAULT (to_char(now() AT TIME ZONE 'Asia/Shanghai', 'YYYY-MM-DD HH24:MI:SS')),
+  stopped INTEGER DEFAULT 0
 );
 """
 
@@ -129,6 +140,11 @@ MIGRATIONS = [
     "ALTER TABLE entries ADD COLUMN IF NOT EXISTS growth TEXT DEFAULT ''",
     "ALTER TABLE entries ADD COLUMN IF NOT EXISTS takeaway TEXT DEFAULT ''",
     "ALTER TABLE entries ADD COLUMN IF NOT EXISTS advice_refs TEXT DEFAULT '[]'",
+    "ALTER TABLE entries ADD COLUMN IF NOT EXISTS content_version INTEGER NOT NULL DEFAULT 1",
+    "ALTER TABLE archive ADD COLUMN IF NOT EXISTS review_needed BOOLEAN DEFAULT FALSE",
+    "ALTER TABLE jobs ADD COLUMN IF NOT EXISTS target_entry_id INTEGER",
+    "ALTER TABLE jobs ADD COLUMN IF NOT EXISTS expected_version INTEGER",
+    "ALTER TABLE jobs ADD COLUMN IF NOT EXISTS worker_id TEXT DEFAULT ''",
 ]
 
 
@@ -215,6 +231,7 @@ def entry_to_dict(row):
         "createdAt": row["created_at"],
         "warning": row.get("processing_warning") or "",
         "derivedStale": bool(row.get("derived_stale")),
+        "contentVersion": int(row.get("content_version") or 1),
     }
 
 
@@ -260,24 +277,61 @@ SECTION_CAPS = {"长期背景": 15, "当前目标": 10, "长期偏好": 10,
                 "进行中的项目": 10, "经多次观察得到的模式": 8, "近期变化": 8}
 
 
+def _prompt_sort_key(section, item):
+    """按分节特性排列进入提示词的优先级：近期变化看最新核证，长期背景重证据与稳定度。"""
+    verified = item.get("lastVerified") or ""
+    updated = item.get("updated") or ""
+    sources_n = len(item.get("sources") or [])
+    conf = item["confidence"] if item.get("confidence") is not None else 0.5
+    iid = int(item["id"])
+    if section in ("近期变化", "进行中的项目", "当前目标"):
+        return (verified or updated[:10], updated, iid)
+    if section == "长期背景":
+        return (sources_n, conf, verified, -iid)
+    return (sources_n, conf, verified, iid)
+
+
 def archive_sections(conn, for_prompt=False):
-    """for_prompt=True 时只取 active 且按节限量(Context Builder 预算)。"""
+    """for_prompt=True 时只取 active 且按节优先级限量(Context Builder 预算)。"""
     sections = {s: [] for s in config.SECTIONS}
     items = []
     updated = ""
     with conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cur:
         cur.execute("SELECT id, section, text, updated, source_entries, confidence,"
-                    " last_verified, status FROM archive ORDER BY id")
+                    " last_verified, status, review_needed FROM archive ORDER BY id")
         for row in cur.fetchall():
-            active = (row["status"] or "active") == "active"
-            if row["section"] in sections and active and \
-                    len(sections[row["section"]]) < (SECTION_CAPS[row["section"]] if for_prompt else 10 ** 6):
-                sections[row["section"]].append(row["text"])
-            items.append({"id": row["id"], "section": row["section"], "text": row["text"],
-                          "sources": list(row["source_entries"] or []),
-                          "confidence": row["confidence"],
-                          "lastVerified": row["last_verified"] or "",
-                          "status": row["status"] or "active"})
-            if row["updated"] and row["updated"] > updated:
-                updated = row["updated"]
-    return {"sections": sections, "items": items, "updated": updated}
+            item = {
+                "id": row["id"],
+                "section": row["section"],
+                "text": row["text"],
+                "sources": list(row["source_entries"] or []),
+                "confidence": row["confidence"],
+                "lastVerified": row["last_verified"] or "",
+                "updated": row["updated"] or "",
+                "status": row["status"] or "active",
+                "reviewNeeded": bool(row.get("review_needed")),
+                "inPrompt": False,
+            }
+            items.append(item)
+            if item["updated"] and item["updated"] > updated:
+                updated = item["updated"]
+
+    section_stats = {}
+    for s in config.SECTIONS:
+        active_items = [it for it in items if it["section"] == s and it["status"] == "active"]
+        prioritized = sorted(active_items, key=lambda it: _prompt_sort_key(s, it), reverse=True)
+        cap = SECTION_CAPS[s]
+        selected_ids = {it["id"] for it in prioritized[:cap]}
+        for it in items:
+            if it["section"] == s and it["id"] in selected_ids:
+                it["inPrompt"] = True
+        if for_prompt:
+            sections[s] = [it["text"] for it in prioritized[:cap]]
+        else:
+            sections[s] = [it["text"] for it in active_items]
+        section_stats[s] = {
+            "active": len(active_items),
+            "inPrompt": min(len(active_items), cap),
+            "cap": cap,
+        }
+    return {"sections": sections, "items": items, "updated": updated, "sectionStats": section_stats}
