@@ -120,12 +120,13 @@ function copyText(text) {
   }
   return Promise.resolve(legacyCopy(text));
 }
-function api(method, path, body) {
+function api(method, path, body, signal) {
   var opt = { method: method, headers: {} };
   if (body !== undefined) {
     opt.headers["Content-Type"] = "application/json";
     opt.body = JSON.stringify(body);
   }
+  if (signal) opt.signal = signal;
   return fetch(path, opt).then(function (r) {
     if (r.status === 401) {
       showLogin();
@@ -1393,19 +1394,37 @@ function computeAskRange(preset, customStart, customEnd, refDate) {
   return { start: "", end: "" };
 }
 
-function renderCitationButtons(ids, byId, moodDates) {
+function renderCitationButtons(ids, byId, moodDates, moodByDate) {
   var parts = [];
+  var mMap = moodByDate || {};
   (ids || []).forEach(function (id) {
     var info = byId[id] || {};
     var label = (info.date ? esc(info.date) + " " : "") + "#" + esc(id);
     parts.push('<button type="button" class="btn ghost small source-link" data-source="' + esc(id) + '">' + label + "</button>");
   });
   (moodDates || []).forEach(function (d) {
-    var m = state.moods[d] || "";
+    var m = mMap[d] || state.moods[d] || "";
     var emoji = m ? (MOOD_EMOJI[m] || "") + " " : "";
     parts.push('<button type="button" class="btn ghost small mood-cite" data-mood-date="' + esc(d) + '">' + emoji + esc(d) + "</button>");
   });
   return parts.length ? '<span class="ask-cites">' + parts.join("") + "</span>" : "";
+}
+
+function askCopyText(res) {
+  var lines = [];
+  if (res.answer) lines.push(res.answer);
+  if (res.advice && res.advice.length) {
+    lines.push("建议与可试方案：\n" + res.advice.map(function (a, i) {
+      return (i + 1) + ". " + [a.title, a.basis ? ("依据：" + a.basis) : "", a.steps].filter(Boolean).join("\n");
+    }).join("\n\n"));
+  }
+  if (res.facts && res.facts.length) {
+    lines.push("明确事实：\n" + res.facts.map(function (f) { return "- " + f.text; }).join("\n"));
+  }
+  if (res.interpretations && res.interpretations.length) {
+    lines.push("试探性解读：\n" + res.interpretations.map(function (it) { return "- " + it.text; }).join("\n"));
+  }
+  return lines.filter(Boolean).join("\n\n");
 }
 
 function renderAskResult(res) {
@@ -1414,20 +1433,38 @@ function renderAskResult(res) {
   var cov = res.coverage || {};
   var byId = {};
   (res.sources || []).forEach(function (s) { byId[s.id] = s; });
+  var moodByDate = {};
+  (res.moodSources || []).forEach(function (ms) { moodByDate[ms.date] = ms.mood; });
   var scope = (cov.start || "最早") + " 至 " + (cov.end || "最新");
-  var modeLabel = cov.mode === "empty" ? "无记录" : (cov.mode === "moods_only" ? "仅自评心情" : (cov.mode === "full" ? "完整覆盖" : "按相关性与时间抽样覆盖"));
+  var modeLabel = cov.mode === "empty" ? "无记录"
+    : (cov.mode === "advice_only" ? "结合提问与档案"
+      : (cov.mode === "moods_only" ? "仅自评心情"
+        : (cov.mode === "full" ? "完整覆盖" : "按相关性与时间抽样覆盖")));
   var h = '<div class="ask-coverage">检索范围：' + esc(scope) +
     " · 已核对 " + esc(cov.examinedCount || 0) + " / " + esc(cov.totalInRange || 0) +
     " 篇日志" + (cov.moodCount ? ("，并检索 " + esc(cov.moodCount) + " 条每日心情") : "") +
+    (cov.usedProfile ? " · 已参考个人档案" : "") +
     "（" + esc(modeLabel) + "）</div>";
 
   h += '<div class="ask-section"><h4>回答</h4><div class="ask-claim">' +
     esc(res.answer || "未找到足够依据回答该问题。").replace(/\n/g, "<br>") + "</div></div>";
 
+  if (res.advice && res.advice.length) {
+    h += '<div class="ask-section"><h4>建议与可试方案</h4>';
+    res.advice.forEach(function (a) {
+      h += '<div class="ask-advice-card">';
+      if (a.title) h += '<div class="ask-advice-title">' + esc(a.title) + "</div>";
+      if (a.basis) h += '<div class="ask-advice-basis">' + esc(a.basis) + "</div>";
+      if (a.steps) h += '<div class="ask-advice-steps">' + esc(a.steps) + renderCitationButtons(a.entryIds, byId, [], moodByDate) + "</div>";
+      h += "</div>";
+    });
+    h += "</div>";
+  }
+
   if (res.facts && res.facts.length) {
     h += '<div class="ask-section"><h4>明确事实（日志与自评心情依据）</h4>';
     res.facts.forEach(function (f) {
-      h += '<div class="ask-claim">· ' + esc(f.text) + renderCitationButtons(f.entryIds, byId, f.moodDates) + "</div>";
+      h += '<div class="ask-claim">· ' + esc(f.text) + renderCitationButtons(f.entryIds, byId, f.moodDates, moodByDate) + "</div>";
     });
     h += "</div>";
   }
@@ -1435,7 +1472,7 @@ function renderAskResult(res) {
   if (res.interpretations && res.interpretations.length) {
     h += '<div class="ask-section"><h4>试探性解读（供参考）</h4>';
     res.interpretations.forEach(function (it) {
-      h += '<div class="ask-claim">· ' + esc(it.text) + renderCitationButtons(it.entryIds, byId, it.moodDates) + "</div>";
+      h += '<div class="ask-claim">· ' + esc(it.text) + renderCitationButtons(it.entryIds, byId, it.moodDates, moodByDate) + "</div>";
     });
     h += "</div>";
   }
@@ -1461,8 +1498,18 @@ function renderAskResult(res) {
       }).join("") + "</div></div>";
   }
 
+  h += '<div class="row" style="margin-top:10px"><button type="button" class="btn ghost small" id="btnAskCopy">复制回答与建议</button></div>';
+
   box.innerHTML = h;
   bindSourceLinks(box);
+  var copyBtn = $("btnAskCopy");
+  if (copyBtn) {
+    copyBtn.onclick = function () {
+      var txt = askCopyText(res);
+      if (!txt) return;
+      copyText(txt).then(function (ok) { toast(ok ? "回答已复制" : "复制失败，请长按手动复制"); });
+    };
+  }
   box.querySelectorAll("[data-mood-date]").forEach(function (b) {
     b.onclick = function () {
       var d = b.dataset.moodDate;
@@ -1479,24 +1526,56 @@ $("askRange").addEventListener("change", function () {
   $("askCustomDates").hidden = ($("askRange").value !== "custom");
 });
 
+document.querySelectorAll("[data-ask-chip]").forEach(function (b) {
+  b.onclick = function () {
+    $("askQuestion").value = b.dataset.askChip || "";
+    $("askQuestion").focus();
+  };
+});
+
+var _askCtrl = null;
+var _askTimer = null;
+$("btnAskCancel").onclick = function () {
+  if (_askCtrl) _askCtrl.abort();
+};
+
 $("btnAsk").onclick = function () {
   var q = ($("askQuestion").value || "").trim();
   if (!q) { toast("请先输入想问日志的问题"); return; }
   var rng = computeAskRange($("askRange").value, $("askStart").value, $("askEnd").value);
   var btn = $("btnAsk");
+  var cancelBtn = $("btnAskCancel");
   var errBox = $("askError");
   errBox.hidden = true;
   errBox.textContent = "";
   btn.disabled = true;
-  $("askStatus").textContent = "正在检索相关日志并整理回答…";
-  api("POST", "/api/ask", { question: q, start: rng.start, end: rng.end }).then(function (res) {
+  if (cancelBtn) cancelBtn.hidden = false;
+  var t0 = Date.now();
+  $("askStatus").textContent = "正在检索与思考中…(0s)";
+  clearInterval(_askTimer);
+  _askTimer = setInterval(function () {
+    var sec = Math.round((Date.now() - t0) / 1000);
+    $("askStatus").textContent = "正在检索与思考中…(" + sec + "s)";
+  }, 1000);
+  _askCtrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+  api("POST", "/api/ask", { question: q, start: rng.start, end: rng.end }, _askCtrl ? _askCtrl.signal : undefined).then(function (res) {
     $("askStatus").textContent = "";
     renderAskResult(res);
   }).catch(function (e) {
     $("askStatus").textContent = "";
+    if (e && e.name === "AbortError") {
+      toast("已取消本次提问");
+      return;
+    }
     errBox.hidden = false;
     errBox.textContent = e.message || "提问失败或响应超时，请稍后重试。";
-  }).finally(function () { btn.disabled = false; });
+  }).finally(function () {
+    clearInterval(_askTimer);
+    _askTimer = null;
+    _askCtrl = null;
+    btn.disabled = false;
+    if (cancelBtn) cancelBtn.hidden = true;
+  });
 };
 
 /* ---- 语音输入（便捷入口） ---- */

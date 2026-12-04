@@ -775,6 +775,54 @@ class EndpointFeatureTests(unittest.TestCase):
         self.assertEqual(res2.status_code, 200)
         self.assertIn(f"[日志 #{irritable_eid}]", mock_ask2.call_args.args[0])
 
+    def test_ask_advisor_supports_advice_questions_middle_hits_and_explicit_dates(self):
+        # 1. Advice question on empty date range still answers using confirmed profile
+        self.sqlite_conn.execute("INSERT INTO archive(section, text, status) VALUES('长期偏好', '晚上十点后精力下降，适合早上写难任务', 'active')")
+        self.sqlite_conn.commit()
+        advice_reply = json.dumps({
+            "answered": True,
+            "answer": "建议把核心写作挪到早上，今晚先早点休息。",
+            "facts": [],
+            "interpretations": [],
+            "advice": [{
+                "title": "调整到高精力时段",
+                "basis": "结合档案中你确认的「晚上十点后精力下降」",
+                "steps": "明早先写 15 分钟提纲，今晚不硬撑。",
+                "entry_ids": [9999],
+            }],
+            "limitations": "所选范围内暂无过往日志。",
+        }, ensure_ascii=False)
+        with patch.object(llm, "ask_glm", return_value=advice_reply) as mock_adv:
+            adv_res = self.client.post("/api/ask", json={"question": "最近老是晚上拖延写不动怎么办？", "start": "2025-01-01", "end": "2025-01-31"})
+        self.assertEqual(adv_res.status_code, 200)
+        adata = adv_res.json()
+        self.assertTrue(adata["answered"])
+        self.assertEqual(adata["coverage"]["mode"], "advice_only")
+        self.assertTrue(adata["coverage"]["usedProfile"])
+        self.assertIn("晚上十点后精力下降", mock_adv.call_args.args[0])
+        self.assertEqual(len(adata["advice"]), 1)
+        self.assertEqual(adata["advice"][0]["entryIds"], [])  # Hallucinated 9999 dropped
+
+        # 2. Keyword hit in middle of a long entry is preserved by ask_excerpt
+        mid_secret = "中间关键参数记录：学习率调为0.0003后收敛稳定。"
+        long_entry = ("开头铺垫记录。" * 140) + "\n" + mid_secret + "\n" + ("结尾日常总结。" * 140)
+        ex = llm.ask_excerpt(long_entry, keywords=["学习率", "收敛"], limit=1800)
+        self.assertIn(mid_secret, ex)
+
+        # 3. Explicit date mention in question prioritizes that date across >24 entries + unselected summaries shown
+        target_eid = self._insert_entry("2026-10-15", "十月十五日记录", "# 10月15日\n决定把重点放在检索准确率。")
+        for d in range(1, 29):
+            if d != 15:
+                self._insert_entry(f"2026-10-{d:02d}", f"普通十月 {d}", f"# {d}号\n常规学习。")
+        with patch.object(llm, "ask_glm", return_value=advice_reply) as mock_date:
+            dres = self.client.post("/api/ask", json={"question": "10月15日那次之后我接下来怎么安排比较好？", "start": "2026-10-01", "end": "2026-10-31"})
+        self.assertEqual(dres.status_code, 200)
+        prompt_sent = mock_date.call_args.args[0]
+        self.assertIn(f"[日志 #{target_eid}]", prompt_sent)
+        self.assertIn("未展开全文的日志主题索引", prompt_sent)
+        # Still zero DB writes when asking
+        self.assertEqual(self.sqlite_conn.execute("SELECT COUNT(*) FROM entries").fetchone()[0], 28)
+
     def test_moods_calendar_and_backup_compatibility(self):
         # Allow mood without any journal entry (including past dates)
         self.assertEqual(self.client.put("/api/moods/2026-11-08", json={"mood": "低落"}).status_code, 200)

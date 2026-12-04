@@ -484,18 +484,19 @@ def verify_advice_refs(parsed, allowed_entries):
 
 
 def parse_ask_result(text, allowed_entries, allowed_moods=None):
-    """解析『问问我的日志』JSON 输出，严格校验引用 ID 与自评心情日期，区分事实与推断。"""
+    """解析『问问我的日志』JSON 输出，严格校验引用 ID 与自评心情日期，区分事实、推断与建议。"""
     allowed = allowed_entries or {}
     allowed_ids = set(allowed.keys())
     moods = allowed_moods or {}
     allowed_dates = set(moods.keys())
-    d = _extract_json(text or "", required_keys=("answer", "answered", "facts", "interpretations"))
+    d = _extract_json(text or "", required_keys=("answer", "answered", "facts", "interpretations", "advice"))
     if not isinstance(d, dict):
         return {
             "answered": False,
             "answer": "未能解析模型返回的结果，请稍后重试。",
             "facts": [],
             "interpretations": [],
+            "advice": [],
             "sources": [],
             "moodSources": [],
             "limitations": "模型输出格式异常，未采信任何未验证结论。",
@@ -538,8 +539,42 @@ def parse_ask_result(text, allowed_entries, allowed_moods=None):
             out.append({"text": txt, "entryIds": eids, "moodDates": mdates})
         return out
 
+    def _clean_advice(items):
+        out = []
+        for item in _array(items):
+            if isinstance(item, str):
+                steps = _sanitize_entry_refs_in_text(item.strip(), allowed_ids)
+                if not steps:
+                    continue
+                eids = [int(m.group(1)) for m in _ENTRY_REF_RE.finditer(item) if int(m.group(1)) in allowed_ids]
+                out.append({"title": "", "basis": "", "steps": steps, "entryIds": eids})
+                continue
+            if not isinstance(item, dict):
+                continue
+            raw_title = str(item.get("title") or "").strip()
+            raw_basis = str(item.get("basis") or item.get("observation") or "").strip()
+            raw_steps = str(item.get("steps") or item.get("suggestion") or item.get("text") or "").strip()
+            title = _sanitize_entry_refs_in_text(raw_title, allowed_ids)
+            basis = _sanitize_entry_refs_in_text(raw_basis, allowed_ids)
+            steps = _sanitize_entry_refs_in_text(raw_steps, allowed_ids)
+            if not (title or basis or steps):
+                continue
+            eids = []
+            for raw_id in _array(item.get("entry_ids") or item.get("entryIds") or item.get("sources")):
+                eid = _coerce_entry_id(raw_id)
+                if eid is not None and eid in allowed_ids and eid not in eids:
+                    eids.append(eid)
+            for txt_part in (raw_title, raw_basis, raw_steps):
+                for m in _ENTRY_REF_RE.finditer(txt_part):
+                    eid = int(m.group(1))
+                    if eid in allowed_ids and eid not in eids:
+                        eids.append(eid)
+            out.append({"title": title, "basis": basis, "steps": steps, "entryIds": eids})
+        return out
+
     facts = _clean_claims(d.get("facts"), require_evidence=True)
     interpretations = _clean_claims(d.get("interpretations"), require_evidence=False)
+    advice = _clean_advice(d.get("advice"))
 
     cited_ids = []
     cited_dates = []
@@ -550,6 +585,10 @@ def parse_ask_result(text, allowed_entries, allowed_moods=None):
         for md in c["moodDates"]:
             if md not in cited_dates:
                 cited_dates.append(md)
+    for a in advice:
+        for eid in a["entryIds"]:
+            if eid not in cited_ids:
+                cited_ids.append(eid)
     for m in _ENTRY_REF_RE.finditer(raw_answer):
         eid = int(m.group(1))
         if eid in allowed_ids and eid not in cited_ids:
@@ -563,7 +602,7 @@ def parse_ask_result(text, allowed_entries, allowed_moods=None):
         {"date": md, "mood": moods[md]}
         for md in cited_dates if md in moods
     ]
-    answered = bool(d.get("answered")) and bool(answer or facts or interpretations)
+    answered = bool(d.get("answered")) and bool(answer or facts or interpretations or advice)
     if not answered and not answer:
         answer = "在所选时间范围的日志和心情记录中，没有找到足够依据来回答这个问题。"
     return {
@@ -571,6 +610,7 @@ def parse_ask_result(text, allowed_entries, allowed_moods=None):
         "answer": answer,
         "facts": facts,
         "interpretations": interpretations,
+        "advice": advice,
         "sources": sources,
         "moodSources": mood_sources,
         "limitations": limitations,

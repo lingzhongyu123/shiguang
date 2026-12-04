@@ -12,7 +12,7 @@
 <link rel="apple-touch-icon" href="/icon192.png">
 <link rel="icon" type="image/png" href="/icon192.png">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Serif+SC:wght@600;700&family=Noto+Sans+SC:wght@400;500;600&display=swap">
-<link rel="stylesheet" href="/style.css?v=24">
+<link rel="stylesheet" href="/style.css?v=25">
 </head>
 <body>
 
@@ -124,9 +124,9 @@
   </div>
 
   <details class="card ask-card" id="askCard">
-    <summary class="ask-summary">问问我的日志（基于历史记录问答）</summary>
+    <summary class="ask-summary">问问拾光（查过去 · 问建议）</summary>
     <div class="ask-body">
-      <p class="hint" style="margin:6px 0 8px">只读检索所选时间范围内的日志并回答问题，区分明确事实与试探性解读，不改写日志或记忆。</p>
+      <p class="hint" style="margin:6px 0 8px">可检索所选范围的日志与自评心情，也可以结合你的个人档案和过往经历问「怎么办」「给建议」。只读不改写记录。</p>
       <div class="row" style="margin-bottom:8px">
         <select id="askRange" aria-label="检索时间范围" style="flex:1">
           <option value="30d">最近 30 天（近一月）</option>
@@ -141,9 +141,17 @@
         <span class="hint">至</span>
         <input type="date" id="askEnd" aria-label="提问结束日期">
       </div>
-      <textarea id="askQuestion" rows="2" placeholder="输入问题，例如：近一个月我在哪些事情上消耗最多精力？"></textarea>
+      <div class="row ask-chips" id="askChips" style="margin:6px 0 8px">
+        <button type="button" class="btn ghost small" data-ask-chip="我最近反复卡住的问题是什么，接下来该怎么办？">卡点怎么办</button>
+        <button type="button" class="btn ghost small" data-ask-chip="结合我最近的记录和个人档案，下一步有什么具体建议？">下一步建议</button>
+        <button type="button" class="btn ghost small" data-ask-chip="这段时间哪些天情绪不好或烦躁，当时写了什么？">查情绪与记录</button>
+      </div>
+      <textarea id="askQuestion" rows="2" placeholder="问过去发生的事，或直接问「这种情况我该怎么办 / 有什么建议」…"></textarea>
       <div class="row" style="margin-top:8px;justify-content:space-between">
-        <button type="button" class="btn small" id="btnAsk">提问</button>
+        <div class="row">
+          <button type="button" class="btn small" id="btnAsk">提问</button>
+          <button type="button" class="btn ghost small" id="btnAskCancel" hidden>取消</button>
+        </div>
         <span class="hint" id="askStatus"></span>
       </div>
       <div class="review-notice" id="askError" hidden></div>
@@ -199,6 +207,6 @@
 </nav>
 <div class="toast" id="toast"></div>
 
-<script src="/app.js?v=31"></script>
+<script src="/app.js?v=32"></script>
 </body>
 </html>

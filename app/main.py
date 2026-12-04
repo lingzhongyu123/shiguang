@@ -1419,22 +1419,62 @@ def _ask_keywords(question):
     return list(dict.fromkeys(tokens))
 
 
+def _ask_explicit_date_matchers(question):
+    exact_dates = set(re.findall(r"\b\d{4}-\d{2}-\d{2}\b", question))
+    month_days = set()
+    for m, d in re.findall(r"(\d{1,2})\s*月\s*(\d{1,2})\s*[日号]", question):
+        if 1 <= int(m) <= 12 and 1 <= int(d) <= 31:
+            month_days.add("-%02d-%02d" % (int(m), int(d)))
+    year_months = set()
+    for y, m in re.findall(r"(\d{4})\s*[年-]\s*(\d{1,2})\s*月?", question):
+        if 1 <= int(m) <= 12:
+            year_months.add("%s-%02d-" % (y, int(m)))
+    months_only = set()
+    for m in re.findall(r"(?<!\d)(\d{1,2})\s*月(?!\s*\d)", question):
+        if 1 <= int(m) <= 12:
+            months_only.add("-%02d-" % int(m))
+    return exact_dates, month_days, year_months, months_only
+
+
+def _date_matches_question(date_str, matchers):
+    if not date_str:
+        return False
+    exact_dates, month_days, year_months, months_only = matchers
+    if date_str in exact_dates:
+        return True
+    if any(date_str.endswith(md) for md in month_days):
+        return True
+    if any(date_str.startswith(ym) for ym in year_months):
+        return True
+    if any(mo in date_str for mo in months_only):
+        return True
+    return False
+
+
+def _is_advice_question(question):
+    return bool(re.search(r"怎么办|咋办|建议|如何|怎么(?:做|选|办|安排|调整|应对|改善|解决)|要不要|该不该|纠结|规划|帮我想|有什么办法", question))
+
+
 def _select_ask_entries(conn, rows, question, mood_by_date=None, max_entries=24, max_chars=40000):
     if not rows:
         return []
     mood_by_date = mood_by_date or {}
     matched_moods = {m for m in config.MOOD_LABELS if m in question}
     asks_about_mood = bool(matched_moods) or any(w in question for w in ("心情", "情绪", "状态", "感受"))
+    date_matchers = _ask_explicit_date_matchers(question)
     prepared = []
     for r in rows:
         text = (r["polished"] or r["raw"] or "").strip()
         first_line = (text or r["summary"] or "").strip().split("\n")[0]
         title = re.sub(r"^#{1,6}\s+", "", first_line).strip()[:60] or "(无标题)"
+        sum_line = re.sub(r"\s+", " ", (r["summary"] or "").strip())[:100]
         prepared.append({
             "id": int(r["id"]),
             "date": r["date"] or "",
             "title": title,
+            "summary": sum_line,
             "text": text,
+            "dateMatch": _date_matches_question(r["date"] or "", date_matchers),
         })
     if len(prepared) <= max_entries and sum(len(e["text"]) for e in prepared) <= max_chars:
         return sorted(prepared, key=lambda e: (e["date"], e["id"]))
@@ -1470,11 +1510,11 @@ def _select_ask_entries(conn, rows, question, mood_by_date=None, max_entries=24,
             mood_boost = 0.45
         elif asks_about_mood and day_mood:
             mood_boost = 0.20
-        total_score = 0.55 * s_score + 0.35 * kw_score + 0.10 * recency + mood_boost
+        date_boost = 0.50 if e["dateMatch"] else 0.0
+        total_score = 0.55 * s_score + 0.35 * kw_score + 0.10 * recency + mood_boost + date_boost
         scored.append((total_score, idx, e))
 
-    # Reserve priority slots for explicit mood-matched dates (e.g. "烦躁"),
-    # then top relevance-scored entries and evenly-spaced chronological slots.
+    # Priority: explicit date matches -> explicit mood matches -> top relevance -> evenly spaced coverage.
     chosen_ids = set()
     chosen = []
     total_chars = 0
@@ -1491,6 +1531,9 @@ def _select_ask_entries(conn, rows, question, mood_by_date=None, max_entries=24,
         total_chars += cost
         return True
 
+    for _, _, entry in sorted(scored, key=lambda x: (-x[0], x[1])):
+        if entry["dateMatch"]:
+            _try_add(entry)
     if matched_moods:
         for _, _, entry in sorted(scored, key=lambda x: (-x[0], x[1])):
             if mood_by_date.get(entry["date"]) in matched_moods:
@@ -1528,6 +1571,7 @@ def ask_journals(body: AskBody):
         raise HTTPException(status_code=400, detail="起始日期不能晚于结束日期")
 
     with db.db() as conn:
+        profile_sections = db.archive_sections(conn, for_prompt=True)["sections"]
         with conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cur:
             cur.execute(
                 "SELECT id, date, mode, raw, polished, summary FROM entries"
@@ -1545,12 +1589,14 @@ def ask_journals(body: AskBody):
             )
             mood_rows = [dict(r) for r in cur.fetchall()]
         total_in_range = len(rows)
-        if total_in_range == 0 and not mood_rows:
+        is_advice = _is_advice_question(question)
+        if total_in_range == 0 and not mood_rows and not is_advice:
             return {
                 "answered": False,
                 "answer": "在所选日期范围内还没有找到可检索的日志或每日心情记录。",
                 "facts": [],
                 "interpretations": [],
+                "advice": [],
                 "sources": [],
                 "moodSources": [],
                 "limitations": "所选范围内没有日志与自评心情，未调用分析。",
@@ -1560,17 +1606,31 @@ def ask_journals(body: AskBody):
                     "examinedCount": 0,
                     "totalInRange": 0,
                     "moodCount": 0,
+                    "usedProfile": any(profile_sections.values()),
                     "mode": "empty",
                 },
             }
         mood_by_date = {m["date"]: m["mood"] for m in mood_rows}
         entry_dates_with_entries = {r["date"] for r in rows if r["date"]}
         examined = _select_ask_entries(conn, rows, question, mood_by_date=mood_by_date)
+        examined_ids = {e["id"] for e in examined}
+        unselected_summaries = []
+        if total_in_range > len(examined):
+            for r in rows:
+                rid = int(r["id"])
+                if rid in examined_ids:
+                    continue
+                first_line = ((r["polished"] or r["raw"] or r["summary"] or "").strip().split("\n")[0])[:40]
+                sum_txt = re.sub(r"\s+", " ", (r["summary"] or "").strip())[:90]
+                unselected_summaries.append({"id": rid, "date": r["date"] or "", "title": first_line, "summary": sum_txt or first_line})
 
     allowed_entries = {e["id"]: {"id": e["id"], "date": e["date"], "title": e["title"]} for e in examined}
+    kws = _ask_keywords(question)
     prompt = llm.build_ask_prompt(
         question, examined, (start, end), total_in_range,
         mood_rows=mood_rows, entry_dates_with_entries=entry_dates_with_entries,
+        profile_sections=profile_sections, unselected_summaries=unselected_summaries,
+        keywords=kws,
     )
     try:
         reply = llm.ask_glm(prompt)
@@ -1578,13 +1638,21 @@ def ask_journals(body: AskBody):
         msg = str(exc)
         raise HTTPException(status_code=504 if "超时" in msg else 502, detail=msg)
     result = parser.parse_ask_result(reply, allowed_entries, allowed_moods=mood_by_date)
-    cov_mode = "moods_only" if total_in_range == 0 else ("full" if len(examined) == total_in_range else "sampled")
+    if total_in_range == 0 and not mood_rows:
+        cov_mode = "advice_only"
+    elif total_in_range == 0:
+        cov_mode = "moods_only"
+    elif len(examined) == total_in_range:
+        cov_mode = "full"
+    else:
+        cov_mode = "sampled"
     result["coverage"] = {
         "start": start,
         "end": end,
         "examinedCount": len(examined),
         "totalInRange": total_in_range,
         "moodCount": len(mood_rows),
+        "usedProfile": any(profile_sections.values()),
         "mode": cov_mode,
     }
     return result

@@ -260,3 +260,36 @@ test('pending memory renders similarArchive side-by-side merge option and ask re
   assert.match(askHtml,/data-mood-date="2026-12-02"/);
   assert.match(askHtml,/引用每日心情/);
 });
+
+test('ask advisor renders advice cards safely, cross-month mood emoji, and copy text',()=>{
+  const {context:c,element:e}=harness();
+  // Cross-month mood is NOT in state.moods, only in res.moodSources
+  const res={
+    answered:true,
+    answer:'建议先把大任务拆成15分钟起步。',
+    advice:[{
+      title:'拆小第一步 <script>x</script>',
+      basis:'结合你档案中「偏好短时聚焦」和旧日志经验',
+      steps:'今晚只列3行提纲。',
+      entryIds:[8]
+    }],
+    facts:[{text:'十月有过类似经验',entryIds:[8],moodDates:['2026-10-05']}],
+    interpretations:[],
+    sources:[{id:8,date:'2026-10-05',title:'十月日记'}],
+    moodSources:[{date:'2026-10-05',mood:'低落'}],
+    coverage:{start:'2026-10-01',end:'2026-12-04',examinedCount:1,totalInRange:1,moodCount:1,usedProfile:true,mode:'full'}
+  };
+  c.renderAskResult(res);
+  const html=e('askResult').innerHTML;
+  assert.doesNotMatch(html,/<script>/);
+  assert.match(html,/建议与可试方案/);
+  assert.match(html,/已参考个人档案/);
+  assert.match(html,/😞 2026-10-05/);
+  assert.match(html,/data-source="8"/);
+  const copied=c.askCopyText(res);
+  assert.match(copied,/建议与可试方案/);
+  assert.match(copied,/今晚只列3行提纲/);
+  const indexHtml=fs.readFileSync('static/index.html','utf8');
+  assert.match(indexHtml,/id="askChips"/);
+  assert.match(indexHtml,/id="btnAskCancel"/);
+});

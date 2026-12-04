@@ -454,3 +454,7 @@ textarea:focus, input:focus, select:focus { outline: none; box-shadow: 0 0 0 3px
 .sim-box { margin-top: 8px; padding: 8px 10px; background: var(--bg); border: 1px dashed var(--line); border-radius: 8px; }
 .sim-row { display: flex; gap: 8px; justify-content: space-between; align-items: center; padding: 4px 0; flex-wrap: wrap; }
 .sim-row .tx { flex: 1 1 200px; font-size: 13px; }
+.ask-advice-card { padding: 8px 10px; margin: 6px 0; background: var(--bg); border-left: 3px solid var(--accent); border-radius: 0 8px 8px 0; }
+.ask-advice-card .ask-advice-title { font-weight: 600; margin-bottom: 4px; }
+.ask-advice-card .ask-advice-basis { font-size: 12.5px; color: var(--muted); margin-bottom: 4px; }
+.ask-advice-card .ask-advice-steps { line-height: 1.65; white-space: pre-wrap; }
