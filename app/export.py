@@ -42,6 +42,8 @@ def to_markdown(data):
             L += [e["polished"], ""]
         if e.get("understanding"):
             L += ["**理解与回应**", e["understanding"], ""]
+        if e.get("perspective"):
+            L += ["**另一个值得考虑的角度（推测）**", e["perspective"], ""]
         if e.get("growth"):
             L += ["**成长观察**", e["growth"], ""]
         if e["summary"]:

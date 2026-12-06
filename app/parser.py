@@ -111,7 +111,7 @@ def _unesc(s):
                 .replace("\\/", "/").replace("\\t", "\t"))
 
 
-_NEXT_KEY = ('summary', 'understanding', 'growth', 'advice', 'takeaway',
+_NEXT_KEY = ('summary', 'understanding', 'perspective', 'growth', 'advice', 'takeaway',
              'memories', 'profile_delta', 'evidence', 'events', 'skip_note')
 
 
@@ -143,7 +143,7 @@ def _salvage_fields(text):
     m = re.search(r'"theme"\s*:\s*"((?:[^"\\]|\\.)*)"', text)
     if m:
         out["theme"] = _unesc(m.group(1))
-    for key in ("understanding", "growth", "takeaway"):
+    for key in ("understanding", "perspective", "growth", "takeaway"):
         v = _salvage_string(text, key)
         if v:
             out[key] = v
@@ -195,6 +195,7 @@ def parse_json_result(text, raw, date, mode):
             d = {"polished": salv["polished"],
                  "summary": {"theme": salv.get("theme", ""), "points": []},
                  "understanding": salv.get("understanding", ""),
+                 "perspective": salv.get("perspective", ""),
                  "growth": salv.get("growth", ""),
                  "takeaway": salv.get("takeaway", ""),
                  "advice": salv.get("advice", []),
@@ -203,7 +204,7 @@ def parse_json_result(text, raw, date, mode):
     if not isinstance(d, dict):
         if text.lstrip().startswith(('{', '```')) or '"polished"' in text:
             return {"date": date, "mode": mode or "", "raw": raw, "polished": raw,
-                    "summary": "", "advice": [], "understanding": "", "growth": "",
+                    "summary": "", "advice": [], "understanding": "", "perspective": "", "growth": "",
                     "takeaway": "", "memories": [], "profileDelta": "", "evi": "低",
                     "events": [], "skipNote": "", "format": "raw",
                     "warning": "模型格式异常，已保留原文；未提取记忆或事件。"}
@@ -218,10 +219,11 @@ def parse_json_result(text, raw, date, mode):
         legacy["skipNote"] = ""
         legacy["format"] = "legacy"
         legacy.setdefault("understanding", "")
+        legacy.setdefault("perspective", "")
         legacy.setdefault("growth", "")
         legacy.setdefault("takeaway", "")
         if mode == '/只润色':
-            legacy.update(summary='', advice=[], memories=[], memPack=[], events=[], profileDelta='', evi='低')
+            legacy.update(summary='', advice=[], perspective='', memories=[], memPack=[], events=[], profileDelta='', evi='低')
         return legacy
 
     polished = str(d.get("polished") or "").strip()
@@ -260,6 +262,15 @@ def parse_json_result(text, raw, date, mode):
                 raw_advice_refs.append(ref)
     for ref in _array(d.get("references")):
         raw_advice_refs.append(ref)
+
+    raw_persp = d.get("perspective")
+    perspective = ""
+    if isinstance(raw_persp, str):
+        perspective = raw_persp.strip()
+    elif isinstance(raw_persp, dict):
+        perspective = str(raw_persp.get("text") or raw_persp.get("content") or "").strip()
+        for ref in _array(raw_persp.get("references")):
+            raw_advice_refs.append(ref)
 
     mem = []
     for m in _array(d.get("memories")):
@@ -312,6 +323,7 @@ def parse_json_result(text, raw, date, mode):
     if mode == "/只润色":
         summary, advice, mem, events = "", [], [], []
         raw_advice_refs = []
+        perspective = ""
         for key in ("understanding", "growth", "takeaway", "profile_delta"):
             d[key] = ""
 
@@ -320,6 +332,7 @@ def parse_json_result(text, raw, date, mode):
             "adviceRefsRaw": raw_advice_refs if not recovered else [],
             "adviceRefs": [],
             "understanding": str(d.get("understanding") or "").strip(),
+            "perspective": perspective,
             "growth": str(d.get("growth") or "").strip(),
             "takeaway": str(d.get("takeaway") or "").strip(),
             "memories": mem, "profileDelta": str(d.get("profile_delta") or "").strip(),
@@ -456,7 +469,10 @@ def verify_advice_refs(parsed, allowed_entries):
         eid = _coerce_entry_id(ref)
         if eid is not None:
             candidates.append(eid)
-    for field in ("understanding", "growth"):
+    text_fields = ["understanding", "perspective", "growth"]
+    if parsed.get("mode") in ("/周总结", "/月总结"):
+        text_fields.insert(0, "polished")
+    for field in text_fields:
         val = parsed.get(field) or ""
         for m in _ENTRY_REF_RE.finditer(val):
             candidates.append(int(m.group(1)))

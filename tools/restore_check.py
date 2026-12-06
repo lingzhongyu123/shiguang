@@ -8,7 +8,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 
 def _entry_sig(entry):
-    return (entry.get('date', ''), entry.get('mode', ''), entry.get('raw', ''), entry.get('polished', ''))
+    return (entry.get('date', ''), entry.get('mode', ''), entry.get('raw', ''), entry.get('polished', ''), entry.get('perspective', ''))
 
 
 def verify_restore_equivalence(backup, first, second):

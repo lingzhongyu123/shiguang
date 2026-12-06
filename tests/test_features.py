@@ -193,6 +193,7 @@ def _make_sqlite_db():
       polished TEXT DEFAULT '',
       summary TEXT DEFAULT '',
       understanding TEXT DEFAULT '',
+      perspective TEXT DEFAULT '',
       growth TEXT DEFAULT '',
       takeaway TEXT DEFAULT '',
       advice TEXT DEFAULT '[]',
@@ -347,6 +348,48 @@ class ParserAndPromptTests(unittest.TestCase):
         self.assertIn("references", llm.SYSTEM_PROMPT)
         self.assertIn("entry_id", llm.SYSTEM_PROMPT)
         self.assertIn("绝不编造编号或日期", llm.SYSTEM_PROMPT)
+        self.assertIn("perspective", llm.SYSTEM_PROMPT)
+        self.assertIn("这个月，我有哪些变化", llm.SYSTEM_PROMPT)
+
+    def test_perspective_parsing_refs_and_monthly_summary_polish_refs(self):
+        # 1. Dict perspective extracts text + verifies refs + strips fake IDs; daily polished untouched
+        daily_reply = json.dumps({
+            "polished": "# 会后记\n原文写了 [日志 #999] 不应被改写。",
+            "understanding": "能感受到散会后才想明白时的懊恼。",
+            "perspective": {
+                "text": "结合 2026-12-01 [日志 #1] 和假编号 [日志 #999]，一种可能（推测）是你需要会后沉淀时间。",
+                "references": [{"entry_id": 1, "date": "1999-01-01"}, {"entry_id": 999, "date": "2026-12-09"}],
+            },
+            "advice": [],
+        }, ensure_ascii=False)
+        parsed = parser.parse_json_result(daily_reply, "原文", "2026-12-15", "")
+        verified = parser.verify_advice_refs(parsed, {1: {"id": 1, "date": "2026-12-01", "title": "月初开会"}})
+        self.assertEqual([r["id"] for r in verified], [1])
+        self.assertEqual(verified[0]["date"], "2026-12-01")
+        self.assertIn("[日志 #1]", parsed["perspective"])
+        self.assertNotIn("999", parsed["perspective"])
+        self.assertIn("[日志 #999]", parsed["polished"])  # Daily user narrative never stripped
+
+        # 2. /只润色 clears perspective completely
+        polish_only = parser.parse_json_result(daily_reply, "原文", "2026-12-15", "/只润色")
+        self.assertEqual(polish_only["perspective"], "")
+
+        # 3. /月总结 verifies refs inside polished (## 这个月，我有哪些变化) and drops hallucinated IDs
+        monthly_reply = json.dumps({
+            "polished": "# 十二月总结\n\n## 这个月，我有哪些变化\n早些时候 2026-12-01 [日志 #1] 写了「我开会没发言，可能就是没想法」→ 中间 2026-12-15 [日志 #2] 「散会后才想明白那个问题」→ 后来 2026-12-28 [日志 #3] 「把会后想到的疑问发给了师兄」（忽略虚构 [日志 #888]）。",
+            "understanding": "",
+            "perspective": "",
+            "advice": [],
+        }, ensure_ascii=False)
+        mp = parser.parse_json_result(monthly_reply, "", "2026-12-28", "/月总结")
+        mrefs = parser.verify_advice_refs(mp, {
+            1: {"id": 1, "date": "2026-12-01", "title": "月初"},
+            2: {"id": 2, "date": "2026-12-15", "title": "月中"},
+            3: {"id": 3, "date": "2026-12-28", "title": "月底"},
+        })
+        self.assertEqual([r["id"] for r in mrefs], [1, 2, 3])
+        self.assertNotIn("888", mp["polished"])
+        self.assertIn("[日志 #1]", mp["polished"])
 
 
 class EndpointFeatureTests(unittest.TestCase):
@@ -1066,6 +1109,13 @@ class EndpointFeatureTests(unittest.TestCase):
         self.assertEqual(page1[0]["events"][0]["title"], "事件 5")
         self.assertEqual(page2[0]["events"][0]["title"], "事件 3")
 
+    def test_entries_sorted_by_journal_date_desc_so_backdated_lands_in_past_month(self):
+        e_dec_early = self._insert_entry("2026-12-06", "今天第一篇", "# 今天一\n第一篇")
+        e_nov_backdated = self._insert_entry("2026-11-05", "补写上个月", "# 上个月\n补记")
+        e_dec_later = self._insert_entry("2026-12-06", "今天第二篇", "# 今天二\n第二篇")
+        entries = self.client.get("/api/entries").json()
+        self.assertEqual([e["id"] for e in entries], [e_dec_later, e_dec_early, e_nov_backdated])
+
     def test_login_rate_limit_uses_x_forwarded_for_per_client_ip(self):
         main._login_fails.clear()
         try:
@@ -1122,6 +1172,210 @@ class EndpointFeatureTests(unittest.TestCase):
             for t in ("entries", "pending_memories", "archive", "events", "daily_moods")
         }
         self.assertEqual(before_counts, after_counts)
+
+    def test_acceptance_meeting_progression_revision_and_monthly_summary(self):
+        from tools.restore_check import verify_restore_equivalence
+
+        prompts_seen = []
+
+        # Step 1 (月初): single entry -> brief empathetic response, NO fabricated growth, NO auto-archive
+        def reply_dec1(prompt, **kwargs):
+            prompts_seen.append(prompt)
+            return json.dumps({
+                "polished": "# 开会没发言\n我开会没发言，可能就是没想法。",
+                "summary": {"theme": "开会沉默", "points": ["开会没发言"]},
+                "understanding": "会场里一时接不上话，事后容易怀疑自己是不是没想法，这种低落很常见。",
+                "perspective": {"text": "", "references": []},
+                "growth": "",
+                "advice": [],
+                "memories": [],
+                "events": [],
+            }, ensure_ascii=False)
+
+        with patch.object(llm, "call_glm", side_effect=reply_dec1):
+            r1 = self.client.post("/api/process", json={"raw": "我开会没发言，可能就是没想法", "date": "2026-12-01", "mode": ""})
+        self.assertEqual(r1.status_code, 200)
+        e1 = self.client.get(f"/api/jobs/{r1.json()['jobId']}").json()["entry"]
+        self.assertEqual(e1["perspective"], "")
+        self.assertEqual(e1["advice"], [])
+        self.assertEqual(self.sqlite_conn.execute("SELECT COUNT(*) FROM archive").fetchone()[0], 0)
+
+        # Step 2 (月中): connects to Dec 1 and offers 1 speculative angle + verified clickable ref
+        def reply_dec15(prompt, **kwargs):
+            prompts_seen.append(prompt)
+            return json.dumps({
+                "polished": "# 散会后想明白了\n散会后才想明白那个问题。",
+                "summary": {"theme": "会后理清思路", "points": ["散会后想明白问题"]},
+                "understanding": "散会之后思路反而清晰了，既松了口气，可能也有点可惜没在会上说出来。",
+                "perspective": {
+                    "text": "结合 2026-12-01 [日志 #1] 和今天散会后的情况，一种值得考虑的可能（推测）是：你并不是没想法，只是需要一点会后时间来形成想法。",
+                    "references": [{"entry_id": e1["id"], "date": "2026-12-01"}],
+                },
+                "advice": [{
+                    "observation": "会上没来得及说完，但会后能想清楚。",
+                    "suggestion": "下次开会先把模糊疑问记一句关键词，散会后再用文字发给同事或师兄。",
+                    "purpose": "让会后形成的想法也能真正进入讨论。",
+                    "references": [{"entry_id": e1["id"], "date": "2026-12-01"}],
+                }],
+                "memories": [],
+                "events": [],
+            }, ensure_ascii=False)
+
+        with patch.object(llm, "call_glm", side_effect=reply_dec15):
+            r2 = self.client.post("/api/process", json={"raw": "散会后才想明白那个问题", "date": "2026-12-15", "mode": ""})
+        self.assertEqual(r2.status_code, 200)
+        e2 = self.client.get(f"/api/jobs/{r2.json()['jobId']}").json()["entry"]
+        self.assertIn("也许" if "也许" in e2["perspective"] else "推测", e2["perspective"])
+        self.assertEqual([ref["id"] for ref in e2["adviceRefs"]], [e1["id"]])
+        self.assertEqual(e2["adviceRefs"][0]["date"], "2026-12-01")
+        # Speculative perspective must NOT auto-enter long-term profile archive
+        self.assertEqual(self.sqlite_conn.execute("SELECT COUNT(*) FROM archive").fetchone()[0], 0)
+
+        # Step 3 (月底): later entry receives Dec 15's prior speculative perspective in prompt so AI can follow up OR revise it
+        def reply_dec28(prompt, **kwargs):
+            prompts_seen.append(prompt)
+            return json.dumps({
+                "polished": "# 会后发给师兄\n这次我把会后想到的疑问发给了师兄。",
+                "summary": {"theme": "会后文字表达疑问", "points": ["把会后疑问发给师兄"]},
+                "understanding": "这次顺着自己的节奏，把会后想清楚的疑问真的发出去了。",
+                "perspective": {
+                    "text": "接上 2026-12-15 [日志 #2] 的推测，你这次用会后发消息的方式把想法表达了出来（仍为阶段观察）。",
+                    "references": [{"entry_id": e2["id"], "date": "2026-12-15"}],
+                },
+                "advice": [],
+                "memories": [],
+                "events": [],
+            }, ensure_ascii=False)
+
+        with patch.object(llm, "call_glm", side_effect=reply_dec28):
+            r3 = self.client.post("/api/process", json={"raw": "这次我把会后想到的疑问发给了师兄", "date": "2026-12-28", "mode": ""})
+        self.assertEqual(r3.status_code, 200)
+        e3 = self.client.get(f"/api/jobs/{r3.json()['jobId']}").json()["entry"]
+        # Verify prior AI interpretation is explicitly separated from user's own text in prompt (and only 1 LLM call per entry)
+        self.assertIn("【本人原话/正文】", prompts_seen[-1])
+        self.assertIn("【AI 当时解读", prompts_seen[-1])
+        self.assertIn("需要一点会后时间来形成想法", prompts_seen[-1])
+        self.assertEqual([ref["id"] for ref in e3["adviceRefs"]], [e2["id"]])
+
+        # Verify search_related exposes non-stale prior_ai_note (perspective or understanding fallback) and hides when derived_stale=TRUE
+        self.sqlite_conn.execute(
+            "INSERT INTO embeddings(source_type, source_id, content, embedding) VALUES('entry', ?, ?, ?)",
+            (e2["id"], e2["polished"], "[1.0,0.0,0.0,0.0]"),
+        )
+        self.sqlite_conn.execute(
+            "INSERT INTO embeddings(source_type, source_id, content, embedding) VALUES('entry', ?, ?, ?)",
+            (e1["id"], e1["polished"], "[0.9,0.1,0.0,0.0]"),
+        )
+        self.sqlite_conn.commit()
+        with patch.object(db, "vector_ok", return_value=True):
+            with db.db() as conn:
+                hits = main.search_related(conn, [1.0, 0.0, 0.0, 0.0], top_k=5)
+            hit_e2 = [h for h in hits if h["source_id"] == e2["id"]][0]
+            hit_e1 = [h for h in hits if h["source_id"] == e1["id"]][0]
+            self.assertIn("需要一点会后时间", hit_e2["prior_ai_note"])
+            self.assertIn("会场里一时接不上话", hit_e1["prior_ai_note"])  # understanding fallback for entries without perspective
+            self.sqlite_conn.execute("UPDATE entries SET derived_stale=1 WHERE id=?", (e2["id"],))
+            self.sqlite_conn.commit()
+            with db.db() as conn:
+                hits_stale = main.search_related(conn, [1.0, 0.0, 0.0, 0.0], top_k=5)
+            self.assertEqual([h for h in hits_stale if h["source_id"] == e2["id"]][0]["prior_ai_note"], "")
+            self.sqlite_conn.execute("UPDATE entries SET derived_stale=0 WHERE id=?", (e2["id"],))
+            self.sqlite_conn.commit()
+
+        # Step 4 (/月总结): receives all 3 entries with [日志 #id], exact 4-part changes rules (incl. skip when insufficient)
+        def reply_monthly(prompt, **kwargs):
+            prompts_seen.append(prompt)
+            return json.dumps({
+                "polished": (
+                    "# 12 月回顾\n\n覆盖 12 月 1 日至 12 月 28 日,共 3 条记录。\n\n"
+                    "## 这个月，我有哪些变化\n"
+                    "### 我开始分得清，没当场发言和没想法不是一回事\n"
+                    "> 「我开会没发言，可能就是没想法」 2026-12-01 [日志 #1]\n"
+                    "> 「散会后才想明白那个问题」 2026-12-15 [日志 #2]\n"
+                    "> 「这次我把会后想到的疑问发给了师兄」 2026-12-28 [日志 #3]\n\n"
+                    "月初你用“没想法”评价自己在会上的沉默，月底不仅分清了思考节奏，也用会后文字把疑问发给了师兄。"
+                ),
+                "summary": {"theme": "12月变化回顾", "points": ["会后文字表达想法"]},
+                "understanding": "",
+                "perspective": "",
+                "advice": [],
+                "references": [
+                    {"entry_id": e1["id"], "date": "2026-12-01"},
+                    {"entry_id": e2["id"], "date": "2026-12-15"},
+                    {"entry_id": e3["id"], "date": "2026-12-28"},
+                ],
+                "memories": [],
+                "events": [],
+            }, ensure_ascii=False)
+
+        with patch.object(llm, "call_glm", side_effect=reply_monthly):
+            rm = self.client.post("/api/process", json={"raw": "", "date": "2026-12-28", "mode": "/月总结"})
+        self.assertEqual(rm.status_code, 200)
+        em = self.client.get(f"/api/jobs/{rm.json()['jobId']}").json()["entry"]
+        monthly_prompt = prompts_seen[-1]
+        self.assertIn("这个月，我有哪些变化", monthly_prompt)
+        self.assertIn("理由说得更清楚了", monthly_prompt)
+        self.assertIn("不要强行添加", monthly_prompt)
+        self.assertIn("不设成长指标", monthly_prompt)
+        self.assertIn(f"[2026-12-01][日志 #{e1['id']}]", monthly_prompt)
+        self.assertIn(f"[2026-12-15][日志 #{e2['id']}]", monthly_prompt)
+        self.assertIn(f"[2026-12-28][日志 #{e3['id']}]", monthly_prompt)
+        self.assertIn("这个月，我有哪些变化", em["polished"])
+        self.assertEqual([r["id"] for r in em["adviceRefs"]], [e1["id"], e2["id"], e3["id"]])
+
+        # Verify Case 2 (overturning earlier AI hypothesis) passes separated user text vs AI guess in a single LLM call
+        e_exp0 = self._insert_entry("2027-01-05", "这个现象和预测相反，我反而想再做一次看看。", "# 实验现象\n这个现象和预测相反，我反而想再做一次看看。")
+        def reply_curiosity(prompt, **kwargs):
+            return json.dumps({
+                "polished": "# 急着看结果\n最近做实验一直想看结果，我是不是太急功近利了。",
+                "understanding": "等了这么久还没出结果，你有点着急，连这份着急都被你拿来评价自己了。",
+                "perspective": {
+                    "text": f"你上次也写过，偏偏是那个不符合预测的现象让你想再做一次。想尽快知道答案和对问题本身有兴趣可以同时成立（推测）。 2027-01-05 [日志 #{e_exp0}]",
+                    "references": [{"entry_id": e_exp0, "date": "2027-01-05"}],
+                },
+                "advice": [],
+            }, ensure_ascii=False)
+        with patch.object(llm, "call_glm", side_effect=reply_curiosity) as m_cur:
+            r_cur = self.client.post("/api/process", json={"raw": "最近做实验一直想看结果，我是不是太急功近利了。", "date": "2027-01-10", "mode": ""})
+        self.assertEqual(m_cur.call_count, 1)  # Single model call only!
+        e_cur = self.client.get(f"/api/jobs/{r_cur.json()['jobId']}").json()["entry"]
+        self.assertEqual(e_cur["advice"], [])  # Complete without forcing action advice
+
+        rev_prompts = []
+        def reply_defense_revision(prompt, **kwargs):
+            rev_prompts.append(prompt)
+            return json.dumps({
+                "polished": "# 担心答辩\n我后来发现，那阵子反复刷实验结果，主要是担心赶不上答辩。",
+                "understanding": "你这次把那阵着急的原因说得更具体了。",
+                "perspective": {
+                    "text": f"上次我提到了好奇心，但当时还有一层很实际的压力：答辩日期近了。回头看，那几天反复查结果也有担心时间不够的成分。 2027-01-10 [日志 #{e_cur['id']}]",
+                    "references": [{"entry_id": e_cur["id"], "date": "2027-01-10"}],
+                },
+                "advice": [],
+            }, ensure_ascii=False)
+        with patch.object(llm, "call_glm", side_effect=reply_defense_revision) as m_rev:
+            r_rev = self.client.post("/api/process", json={"raw": "我后来发现，那阵子反复刷实验结果，主要是担心赶不上答辩。", "date": "2027-01-24", "mode": ""})
+        self.assertEqual(m_rev.call_count, 1)
+        self.assertIn("【本人原话/正文】", rev_prompts[0])
+        self.assertIn("【AI 当时解读", rev_prompts[0])
+        self.assertIn("上次我猜/上次我提到", rev_prompts[0])
+        self.assertIn("对问题本身有兴趣", rev_prompts[0])
+        e_rev = self.client.get(f"/api/jobs/{r_rev.json()['jobId']}").json()["entry"]
+        self.assertIn("答辩日期近了", e_rev["perspective"])
+        self.assertEqual([r["id"] for r in e_rev["adviceRefs"]], [e_cur["id"]])
+
+        # Markdown export includes speculative perspective section, and backup/restore round-trips with shifted IDs
+        md_txt = self.client.get("/api/export/md").text
+        self.assertIn("**另一个值得考虑的角度（推测）**", md_txt)
+        backup = self.client.get("/api/export/json").json()
+        self.sqlite_conn.executescript("DELETE FROM entries; DELETE FROM jobs; DELETE FROM embeddings;")
+        self.sqlite_conn.execute("INSERT INTO sqlite_sequence(name, seq) VALUES('entries', 100)")
+        self.sqlite_conn.commit()
+        self.assertEqual(self.client.post("/api/import", json=backup).status_code, 200)
+        first = self.client.get("/api/export/json").json()
+        self.assertEqual(self.client.post("/api/import", json=backup).status_code, 200)
+        second = self.client.get("/api/export/json").json()
+        verify_restore_equivalence(backup, first, second)
 
 
 if __name__ == "__main__":

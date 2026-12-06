@@ -374,3 +374,130 @@ test('reprocess retry routes to pollReprocess instead of pollJob and keeps compo
   assert.equal(normalPolled,null);
   assert.equal(e('inRaw').value,'原口述');
 });
+
+test('daily speculative perspective renders badge and inline clickable date links while hiding when empty',()=>{
+  const {context:c,element:e}=harness();
+  c.state.entries=[
+    {
+      id:2,date:'2026-12-15',polished:'# 散会后想明白了\n散会后才想明白那个问题。',
+      understanding:'散会后思路清了些。',
+      perspective:'结合 2026-12-01 [日志 #1] 和 <script>x</script>，也许你需要一点时间形成想法。',
+      advice:[],
+      adviceRefs:[{id:1,date:'2026-12-01',title:'月初开会'}]
+    },
+    {
+      id:1,date:'2026-12-01',polished:'# 流水账\n今天去买了菜。',
+      understanding:'平实的一天。',perspective:'',advice:[],adviceRefs:[]
+    }
+  ];
+  c.renderLog();
+  const html=e('logList').innerHTML;
+  assert.doesNotMatch(html,/<script>/);
+  assert.match(html,/另一个值得考虑的角度 <span class="chip">推测<\/span>/);
+  assert.match(html,/class="btn ghost small inline-ref source-link" data-source="1">2026-12-01 原文<\/button>/);
+  // Routine entry without perspective does not render perspective box
+  assert.equal((html.match(/perspective-box/g)||[]).length, 1);
+
+  // Copy text includes speculative perspective cleanly and strips internal [日志 #1]
+  const copied=c.journalCopyText(c.state.entries[0]);
+  assert.match(copied,/另一个值得考虑的角度（推测）/);
+  assert.match(copied,/2026-12-01/);
+  assert.doesNotMatch(copied,/\[日志 #1\]/);
+});
+
+test('monthly summary renders quoted excerpts distinctly with clickable date refs and survives shifted IDs',()=>{
+  const {context:c,element:e}=harness();
+  c.state.entries=[{
+    id:120,date:'2026-12-28',mode:'/月总结',
+    polished:'# 十二月总结\n\n## 这个月，我有哪些变化\n### 我开始分得清，想知道结果和害怕来不及\n> 「最近做实验一直想看结果，我是不是太急功近利了」 2026-12-01 [日志 #1]\n> 「那阵子反复刷实验结果，主要是担心赶不上答辩」 2026-12-28 [日志 #3]\n\n月初你用“急功近利”评价自己，月底你能指出那次焦虑和答辩期限有关。',
+    understanding:'',perspective:'',advice:[],
+    // Simulate post-restore shifted IDs (#1 -> #101, #3 -> #103)
+    adviceRefs:[{id:101,date:'2026-12-01',title:'月初'},{id:103,date:'2026-12-28',title:'月底'}]
+  }];
+  c.renderLog();
+  const html=e('logList').innerHTML;
+  assert.match(html,/这个月，我有哪些变化/);
+  assert.match(html,/class="quote-line"/);
+  assert.match(html,/data-source="101">2026-12-01 原文<\/button>/);
+  assert.match(html,/data-source="103">2026-12-28 原文<\/button>/);
+  // Wrapper journal-response opens cleanly even when only adviceRefs is present
+  assert.match(html,/class="journal-response"[\s\S]*参考历史日志/);
+  // Copy text strips > quote prefix and [日志 #id] cleanly
+  const copied=c.journalCopyText(c.state.entries[0]);
+  assert.doesNotMatch(copied,/^> /m);
+  assert.doesNotMatch(copied,/\[日志 #\d+\]/);
+});
+
+test('timeline renders one card per entry sorted by date desc, avoids duplicating plain first sentence, and shows rated mood only',()=>{
+  const {context:c,element:e}=harness();
+  c.state.moods={'2026-12-06':'愉快'};
+  c.state.entries=[
+    {id:10,date:'2026-12-06',polished:'# 独立标题\n这是带标题的正文第一句。'},
+    {id:11,date:'2026-12-06',polished:'没有独立标题的一篇日志，直接记录今天的想法。'},
+    {id:99,date:'2026-11-05',polished:'# 补写上个月\n跨月补写应排到上个月位置。'}
+  ];
+  c.renderLog();
+  const html=e('logList').innerHTML;
+  // Chronological order: 12-06 (#11, #10) come BEFORE backdated 11-05 (#99)
+  assert.ok(html.indexOf('data-tl-select="11"') < html.indexOf('data-tl-select="10"'));
+  assert.ok(html.indexOf('data-tl-select="10"') < html.indexOf('data-tl-select="99"'));
+  // Three separate cards (two on the same day, not collapsed into date accordion)
+  assert.equal((html.match(/class="tl-card"/g)||[]).length, 3);
+  // Plain entry #11 has no separate title, so its first sentence appears only once inside card
+  const prev11=c.timelineCardPreview(c.state.entries[1]);
+  assert.equal(prev11.title,'');
+  assert.match(prev11.excerpt,/没有独立标题/);
+  assert.match(html,/class="tl-excerpt tl-excerpt-only"/);
+  // Mood emoji shown for rated day (2026-12-06), omitted for unrated day (2026-11-05)
+  const trackHtml=html.split('id="tlReaderWrap"')[0];
+  assert.match(trackHtml,/data-date="2026-12-06"[\s\S]*?tl-mood[^>]*>🙂/);
+  assert.doesNotMatch(trackHtml,/data-date="2026-11-05"[\s\S]*?tl-mood/);
+  // Default reader displays newest entry (#11)
+  assert.match(html,/id="tlReader" data-eid="11"/);
+});
+
+test('timeline handles empty, single-entry, and calendar day filter with show-all control',()=>{
+  const {context:c,element:e}=harness();
+  c.state.entries=[];
+  c.renderLog();
+  assert.match(e('logList').innerHTML,/还没有归档的日志/);
+
+  c.state.entries=[{id:5,date:'2026-12-01',polished:'# 唯一一篇\n正文内容'}];
+  c.renderLog();
+  assert.equal((e('logList').innerHTML.match(/data-tl-select=/g)||[]).length, 1);
+  assert.match(e('logList').innerHTML,/第 1 \/ 1 篇/);
+
+  c.state.selectedDate='2026-12-01';
+  c.renderLog();
+  assert.match(e('logList').innerHTML,/id="btnTimelineShowAll"/);
+  assert.match(e('logList').innerHTML,/显示全部/);
+});
+
+test('timeline renders desktop prev/next buttons and loadMore shows retry text on failure',async()=>{
+  let failOnce=true;
+  const {context:c,element:e}=harness({
+    fetch:(url)=>{
+      if (url.startsWith('/api/entries?limit=')) {
+        if (failOnce) { failOnce=false; return Promise.resolve({ok:false,status:500,json:()=>Promise.resolve({detail:'网络波动'})}); }
+        return Promise.resolve({ok:true,status:200,json:()=>Promise.resolve([{id:1,date:'2026-11-01',polished:'# 更早\n内容'}])});
+      }
+      return new Promise(()=>{});
+    }
+  });
+  c.state.entries=[
+    {id:3,date:'2026-12-06',polished:'# 最新\n一'},
+    {id:2,date:'2026-12-05',polished:'# 昨天\n二'}
+  ];
+  c.state.entriesLoadedCount=2;
+  c.state.hasMoreEntries=true;
+  c.renderLog();
+  assert.match(e('logList').innerHTML,/id="btnTlPrev"/);
+  assert.match(e('logList').innerHTML,/id="btnTlNext"/);
+
+  await c.loadMoreEntries();
+  assert.equal(e('btnLoadMoreEntries').textContent,'加载失败，点此重试');
+  assert.equal(e('btnLoadMoreEntries').disabled,false);
+
+  await c.loadMoreEntries();
+  assert.equal(c.state.entries.length,3);
+});

@@ -95,6 +95,9 @@ def search_related(conn, query_vec, top_k=5, exclude_entry=None):
     if not db.vector_ok() or query_vec is None:
         return []
     q = ("SELECT e.source_type, e.source_id, e.content, en.date,"
+         " CASE WHEN NOT COALESCE(en.derived_stale, FALSE)"
+         " THEN COALESCE(NULLIF(en.perspective, ''), LEFT(COALESCE(en.understanding, ''), 240))"
+         " ELSE '' END AS prior_ai_note,"
          " (e.embedding <=> %s::vector) AS dist FROM embeddings e "
          "LEFT JOIN entries en ON e.source_type='entry' AND en.id=e.source_id "
          "LEFT JOIN archive ar ON e.source_type='memory' AND ar.id=e.source_id "
@@ -123,6 +126,7 @@ def search_related(conn, query_vec, top_k=5, exclude_entry=None):
         score = 0.65 * sim + 0.20 * decay + 0.15 * imp
         scored.append((score, {"source_type": r["source_type"], "source_id": r["source_id"],
                                "content": r["content"], "date": r["date"] or "",
+                               "prior_ai_note": r["prior_ai_note"] or "",
                                "score": round(score, 4)}))
     scored.sort(key=lambda x: -x[0])
     return [item for _, item in scored[:top_k]]
@@ -497,10 +501,11 @@ def _process(jid, body, attempt=0):
             if not job or job['status'] != 'running' or job['attempt'] != attempt:
                 return None
             cur.execute(
-                "INSERT INTO entries(date,mode,raw,polished,summary,understanding,growth,takeaway,advice,advice_refs,mempack,profile_delta,evidence,llm_reply,prompt_version,model)"
-                " VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *",
+                "INSERT INTO entries(date,mode,raw,polished,summary,understanding,perspective,growth,takeaway,advice,advice_refs,mempack,profile_delta,evidence,llm_reply,prompt_version,model)"
+                " VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *",
                 (parsed["date"], parsed["mode"], parsed["raw"], parsed["polished"],
                  parsed["summary"], parsed.get("understanding", ""),
+                 parsed.get("perspective", ""),
                  parsed.get("growth", ""), parsed.get("takeaway", ""),
                  json.dumps(parsed["advice"], ensure_ascii=False),
                  json.dumps(parsed.get("adviceRefs", []), ensure_ascii=False),
@@ -653,12 +658,13 @@ def _process_reprocess(jid, eid, expected_version, attempt=0):
                     " WHERE id=%s", (jid,))
                 return None
             cur.execute(
-                "UPDATE entries SET summary=%s, understanding=%s, growth=%s, takeaway=%s,"
+                "UPDATE entries SET summary=%s, understanding=%s, perspective=%s, growth=%s, takeaway=%s,"
                 " advice=%s, advice_refs=%s, mempack=%s, profile_delta=%s, evidence=%s,"
                 " llm_reply=%s, prompt_version=%s, model=%s, processing_warning=%s, derived_stale=FALSE"
                 " WHERE id=%s RETURNING *",
                 (
                     parsed["summary"], parsed.get("understanding", ""),
+                    parsed.get("perspective", ""),
                     parsed.get("growth", ""), parsed.get("takeaway", ""),
                     json.dumps(parsed["advice"], ensure_ascii=False),
                     json.dumps(parsed.get("adviceRefs", []), ensure_ascii=False),
@@ -710,14 +716,14 @@ def _process_reprocess(jid, eid, expected_version, attempt=0):
 # ---------- entries ----------
 
 def _entries_with_events(conn, limit=500, offset=0, exact_date=""):
-    """limit=None 时不截断(备份导出必须全量)。"""
+    """limit=None 时不截断(备份导出必须全量); 按日记日期倒序排列，补写历史日期归回原位。"""
     with conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cur:
         if exact_date:
             cur.execute("SELECT * FROM entries WHERE date=%s ORDER BY id DESC", (exact_date,))
         elif limit is not None:
-            cur.execute("SELECT * FROM entries ORDER BY id DESC LIMIT %s OFFSET %s", (limit, offset))
+            cur.execute("SELECT * FROM entries ORDER BY date DESC, id DESC LIMIT %s OFFSET %s", (limit, offset))
         else:
-            cur.execute("SELECT * FROM entries ORDER BY id DESC")
+            cur.execute("SELECT * FROM entries ORDER BY date DESC, id DESC")
         entries = [db.entry_to_dict(r) for r in cur.fetchall()]
         if exact_date or limit is not None:
             eids = [e["id"] for e in entries]
@@ -1872,11 +1878,12 @@ async def import_backup(request: Request, tasks: BackgroundTasks):
                         entry_dates[existing['id']] = e.get("date", "")
                         continue
                 cur.execute(
-                    "INSERT INTO entries(date,mode,raw,polished,summary,understanding,growth,takeaway,advice,mempack,profile_delta,evidence,prompt_version,model)"
-                    " VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id",
+                    "INSERT INTO entries(date,mode,raw,polished,summary,understanding,perspective,growth,takeaway,advice,mempack,profile_delta,evidence,prompt_version,model)"
+                    " VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id",
                     (e.get("date", ""), e.get("mode", ""), e.get("raw", ""),
                      e.get("polished", ""), e.get("summary", ""),
-                     e.get("understanding", ""), e.get("growth", ""),
+                     e.get("understanding", ""), e.get("perspective", ""),
+                     e.get("growth", ""),
                      e.get("takeaway", ""),
                      json.dumps(e.get("advice", []), ensure_ascii=False),
                      json.dumps(e.get("memPack", e.get("mempack", [])), ensure_ascii=False),

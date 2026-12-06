@@ -27,19 +27,49 @@ function esc(s) {
     return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
   });
 }
-/* 轻量 markdown 渲染:先转义再替换,只认标题/加粗/斜体/行内代码/列表符 */
+/* 轻量 markdown 渲染:先转义再替换,只认标题/引用/加粗/斜体/行内代码/列表符 */
 function md(s) {
   return esc(s)
     .replace(/^#{1,6}\s+(.+)$/gm, "<b>$1</b>")
+    .replace(/^&gt;\s?(.+)$/gm, '<span class="quote-line">$1</span>')
     .replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>")
     .replace(/\*([^*\n]+)\*/g, "<i>$1</i>")
     .replace(/`([^`\n]+)`/g, "<code>$1</code>")
     .replace(/^\s*[-•]\s+/gm, "· ");
 }
+function stripInternalRefTags(text) {
+  return String(text == null ? "" : text)
+    .replace(/\[(\d{4}-\d{2}-\d{2})\]\s*\[(?:日志|entry)\s*#\s*\d+\]/gi, "$1")
+    .replace(/(\d{4}-\d{2}-\d{2})\s*\[(?:日志|entry)\s*#\s*\d+\]/gi, "$1")
+    .replace(/\[(?:日志|entry)\s*#\s*\d+\]/gi, "")
+    .replace(/[ \t]{2,}/g, " ")
+    .trim();
+}
+/* 把已验证的历史日志引用渲染为带日期的行内可点击按钮（点一下直达原日志） */
+function mdWithRefs(s, refs) {
+  var html = md(s);
+  var list = Array.isArray(refs) ? refs : [];
+  if (!list.length) return html;
+  var byId = {};
+  var byDate = {};
+  list.forEach(function (r) {
+    if (!r || r.id === undefined || r.id === null) return;
+    byId[String(r.id)] = r;
+    if (r.date && !byDate[r.date]) byDate[r.date] = r;
+  });
+  return html.replace(/(?:\[(\d{4}-\d{2}-\d{2})\]\s*|(\d{4}-\d{2}-\d{2})\s*)?\[(?:日志|entry)\s*#\s*(\d+)\]/gi, function (match, d1, d2, idStr) {
+    var dateInText = d1 || d2 || "";
+    var ref = byId[idStr] || (dateInText ? byDate[dateInText] : null);
+    if (!ref) return dateInText;
+    var label = ref.date ? (esc(ref.date) + " 原文") : ("日志 #" + esc(ref.id));
+    return '<button type="button" class="btn ghost small inline-ref source-link" data-source="' + esc(ref.id) + '">' + label + "</button>";
+  });
+}
 /* 渲染后正文转纯文本:与 md() 同一套标记,去掉格式符,保留段落换行 */
 function mdText(s) {
   return String(s == null ? "" : s)
     .replace(/^#{1,6}\s+/gm, "")
+    .replace(/^>\s?/gm, "")
     .replace(/\*\*([^*]+)\*\*/g, "$1")
     .replace(/\*([^*\n]+)\*/g, "$1")
     .replace(/`([^`\n]+)`/g, "$1")
@@ -80,9 +110,12 @@ function adviceText(text) {
   }).join("\n").trim();
 }
 function journalCopyText(entry) {
-  var sections = [bodyForCopy(splitJournalTitle(entry.polished).body)];
-  if (entry.understanding) sections.push("理解与回应\n" + mdText(entry.understanding).trim());
-  var advice = (entry.advice || []).map(function (a) { return mdText(adviceText(a)).trim(); }).filter(Boolean);
+  var body = bodyForCopy(splitJournalTitle(entry.polished).body);
+  if (entry.mode === "/月总结" || entry.mode === "/周总结") body = stripInternalRefTags(body);
+  var sections = [body];
+  if (entry.understanding) sections.push("理解与回应\n" + stripInternalRefTags(mdText(entry.understanding)));
+  if (entry.perspective) sections.push("另一个值得考虑的角度（推测）\n" + stripInternalRefTags(mdText(entry.perspective)));
+  var advice = (entry.advice || []).map(function (a) { return stripInternalRefTags(mdText(adviceText(a))); }).filter(Boolean);
   if (advice.length) sections.push("AI 建议\n" + advice.join("\n\n"));
   return sections.filter(Boolean).join("\n\n");
 }
@@ -297,13 +330,42 @@ function refreshAll() {
   api("GET", "/api/pending").then(function (ps) { state.pending = ps; renderPending(); }).catch(function () {});
   api("GET", "/api/profile").then(function (p) { state.profile = p; renderProfile(); }).catch(function () {});
   api("GET", "/api/events").then(function (es) { state.events = es; renderEvents(); }).catch(function () {});
+  api("GET", "/api/moods").then(function (m) {
+    if (m && m.byDate) {
+      Object.keys(m.byDate).forEach(function (k) { state.moods[k] = m.byDate[k]; });
+      renderLog();
+      renderCalendar();
+    }
+  }).catch(function () {});
   loadCalendar(state.calMonth || todayKey().slice(0, 7));
+}
+
+function getTimelineAnchor() {
+  var track = $("tlTrack");
+  if (!track || typeof track.scrollLeft !== "number" || !_selectedEntryId || !track.querySelector) return null;
+  var slot = track.querySelector('.tl-slot[data-eid="' + _selectedEntryId + '"]');
+  if (!slot) return null;
+  var slotPos = Math.max(0, (slot.offsetLeft || 0) - (track.offsetLeft || 0) - 4);
+  return { eid: _selectedEntryId, delta: track.scrollLeft - slotPos };
+}
+
+function restoreTimelineAnchor(anchor) {
+  var track = $("tlTrack");
+  if (!track || !anchor || !track.querySelector) return;
+  var slot = track.querySelector('.tl-slot[data-eid="' + anchor.eid + '"]');
+  if (!slot) return;
+  var slotPos = Math.max(0, (slot.offsetLeft || 0) - (track.offsetLeft || 0) - 4);
+  _tlProgrammaticUntil = Date.now() + 180;
+  track.scrollLeft = Math.max(0, slotPos + (anchor.delta || 0));
 }
 
 function loadMoreEntries() {
   var btn = $("btnLoadMoreEntries");
   if (btn && btn.disabled) return;
   if (btn) { btn.disabled = true; btn.textContent = "加载中…"; }
+  var anchorEid = _selectedEntryId;
+  var prevTrack = $("tlTrack");
+  var savedScroll = prevTrack && typeof prevTrack.scrollLeft === "number" ? prevTrack.scrollLeft : null;
   var pageSize = state.entriesPageSize || 60;
   var offset = state.entriesLoadedCount || 0;
   return api("GET", "/api/entries?limit=" + pageSize + "&offset=" + offset).then(function (more) {
@@ -318,10 +380,10 @@ function loadMoreEntries() {
     });
     state.entriesLoadedCount = offset + list.length;
     state.hasMoreEntries = list.length >= pageSize;
-    renderLog();
+    renderLog(anchorEid ? { preserveAnchor: { eid: anchorEid, delta: 0 } } : (savedScroll !== null ? { preserveScrollLeft: savedScroll } : {}));
     renderCalendar();
   }).catch(function (e) {
-    if (btn) { btn.disabled = false; btn.textContent = "加载更早日志"; }
+    if (btn) { btn.disabled = false; btn.textContent = "加载失败，点此重试"; }
     toast(e.message || "加载更早日志失败");
   });
 }
@@ -413,6 +475,7 @@ function pollJob(jid, btn) {
     if (job && job.status === "missing") {
       toast("任务记录已不存在(可能恢复过备份),无法续接");
     } else if (job && job.status === "done") {
+      if (state.selectedDate) { state.selectedDate = ""; renderCalendar(); }
       _jumpToNew = job.entryId || true;
       refreshAll();
       switchPane("log");
@@ -538,13 +601,20 @@ $("btnProcess").onclick = function () {
   });
 };
 
-/* ---- 日志(按日期分组的线性表,点开日期再看单条) ---- */
-var _openDates = null;   // 展开的日期集合;null 表示首次渲染只展开最新一天
-var _openEntries = {};   // 展开的日志 id → true
-var _jumpToNew = false;  // 刚归档的新日志:自动展开其日期和正文
-var _activeTab = {};     // 日志 id → 当前页签(整理/复盘/记忆/画像),重渲染不弹回
-var _pendingNew = null;  // 提交后正在处理的新日志:置顶骨架卡片,完成即填充
-var _reprocessing = {};  // 日志 id → 正在重新分析的任务 id
+/* ---- 日志(横向可滑动时间轴 + 下方全宽安静阅读区) ---- */
+var _selectedEntryId = null; // 当前选中的日志 id
+var _jumpToNew = false;      // 刚归档的新日志:自动定位并选中
+var _activeTab = {};         // 日志 id → 当前页签(整理/复盘/记忆/画像),重渲染不弹回
+var _pendingNew = null;      // 提交后正在处理的新日志:置顶骨架卡片,完成即填充
+var _reprocessing = {};      // 日志 id → 正在重新分析的任务 id
+var _tlScrollTimer = null;   // 滑动停稳防抖定时器
+var _tlProgrammaticUntil = 0;// 程序滚动期间忽略回弹触发
+var _tlVisibleEntries = [];  // 当前时间轴上按日期排好序的条目
+
+function prefersReducedMotion() {
+  return typeof window !== "undefined" && window.matchMedia &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
 
 function todayKey() {
   var d = new Date();
@@ -560,179 +630,150 @@ function fmtDate(d) {
   return s;
 }
 
-function entryTitle(e) {  // 折叠态的单行预览
-  var t = splitJournalTitle(e.polished).title || mdText((e.polished || "").split("\n")[0]);
-  if (!t) t = (e.summary || "").split("\n")[0];
-  return t || "(无正文)";
+function fmtTimelineDate(d) {
+  var m = /^(\d{4})-(\d{1,2})-(\d{1,2})/.exec(d || "");
+  if (!m) return d || "未注明日期";
+  var s = +m[2] + "月" + +m[3] + "日";
+  if (+m[1] !== new Date().getFullYear()) s = m[1] + "年" + s;
+  return s;
 }
 
-function renderLog() {
-  if (_editingEntry !== null) return;
-  var box = $("logList");
-  var sourceEntries = state.entries || [];
-  var visibleEntries = state.selectedDate
-    ? sourceEntries.filter(function (e) { return (e.date || "").slice(0, 10) === state.selectedDate; })
-    : sourceEntries;
-  if (!visibleEntries.length && !_pendingNew) {
-    if (state.selectedDate) {
-      box.innerHTML = '<div class="card empty">这一天（' + esc(state.selectedDate) + '）没有日志记录。<br>' +
-        '<button type="button" class="btn ghost small" id="btnLogShowAll" style="margin-top:10px">显示全部日志</button></div>';
-      var showAllBtn = $("btnLogShowAll");
-      if (showAllBtn) showAllBtn.onclick = function () { selectCalendarDate(""); };
-      return;
-    }
-    box.innerHTML = '<div class="card empty">还没有归档的日志。<br>回「记录」页,说第一段吧。</div>';
-    return;
-  }
-  // 按日期分组(entries 已按 id 倒序 → 日期天然从新到旧)
-  var groups = [];
-  var byDate = {};
-  visibleEntries.forEach(function (e) {
-    var k = (e.date || "").slice(0, 10) || "未注明日期";
-    if (!byDate[k]) { byDate[k] = []; groups.push(k); }
-    byDate[k].push(e);
+function sortTimelineEntries(list) {
+  return (list || []).slice().sort(function (a, b) {
+    var da = (a && a.date ? String(a.date) : "").slice(0, 10);
+    var db = (b && b.date ? String(b.date) : "").slice(0, 10);
+    if (da !== db) return da < db ? 1 : -1;
+    return (+(b && b.id) || 0) - (+(a && a.id) || 0);
   });
-  groups.sort().reverse();
-  if (_openDates === null) _openDates = {};
-  if (state.selectedDate) _openDates[state.selectedDate] = true;
-  if (_jumpToNew && sourceEntries.length) {
-    var ne = sourceEntries.filter(function (e) { return e.id === _jumpToNew; })[0] || sourceEntries[0];
-    _openDates[(ne.date || "").slice(0, 10) || "未注明日期"] = true;
-    _openEntries[ne.id] = true;
-    _jumpToNew = false;
-  }
-  var h = groups.map(function (k) {
-    var open = !!_openDates[k];
-    var hs = '<div class="card dgroup' + (open ? " open" : "") + '" data-date="' + esc(k) + '">' +
-      '<div class="dhead" data-date="' + esc(k) + '"><span class="darrow">' + (open ? "▾" : "▸") +
-      '</span><b>' + esc(/^未注明/.test(k) ? k : fmtDate(k)) + '</b>' +
-      '<span class="dcount">' + byDate[k].length + ' 条</span></div>' +
-      '<div class="dbody"' + (open ? "" : " hidden") + ">";
-    hs += byDate[k].map(function (e) {
-      var eo = _openEntries[e.id];
-      var card = '<div class="ecard' + (eo ? "" : " collapsed") + '" data-eid="' + e.id + '">' +
-        '<div class="ehead">' + esc(entryTitle(e)) +
-        (e.mode ? ' <span class="chip">' + esc(e.mode) + "</span>" : "") +
-        '<span class="darrow">' + (eo ? "▾" : "▸") + "</span></div>" +
-        '<div class="efull"' + (eo ? "" : " hidden") + ">";
-      var tab = _activeTab[e.id] || "整理";
-      if (e.warning) card += '<div class="review-notice">' + esc(e.warning) + '</div>';
-      if (e.derivedStale) {
-        var repBusy = !!_reprocessing[e.id];
-        card += '<div class="review-notice"><div>正文已修改。旧复盘、记忆和事件尚未重新核对，请勿直接沿用其中的事实。</div>' +
-          '<div class="row" style="margin-top:6px"><button type="button" class="btn small" data-reprocess="' + e.id + '"' +
-          (repBusy ? ' disabled' : '') + '>' + (repBusy ? '正在按修订正文重新分析…' : '按修订正文重新分析') + '</button></div></div>';
-      }
-      card += '<div class="etabs">' +
-        '<button' + (tab === "整理" ? ' class="active"' : "") + ' data-et="整理">整理</button>' +
-        '<button' + (tab === "复盘" ? ' class="active"' : "") + ' data-et="复盘">复盘</button>' +
-        '<button' + (tab === "记忆" ? ' class="active"' : "") + ' data-et="记忆">记忆</button>' +
-        '<button' + (tab === "画像" ? ' class="active"' : "") + ' data-et="画像">画像</button></div>';
-      var journal = splitJournalTitle(e.polished);
-      var visibleBody = withoutJournalNotes(journal.body);
-      var hasAdvice = (e.advice || []).some(function (a) { return Boolean(adviceText(a)); });
-      card += '<div class="ebody" data-eb="整理"' + (tab === "整理" ? "" : " hidden") + '">' +
-        '<div class="row journal-actions">' +
-        (journal.title ? '<button class="btn small ghost" data-copy-title="' + e.id + '">复制标题</button>' : "") +
-        (visibleBody ? '<button class="btn small" data-copy="' + e.id + '">复制正文</button>' : "") +
-        '<button class="btn small ghost" data-edit="' + e.id + '">编辑正文</button></div>' +
-        '<div class="journal-text">' + md(visibleBody || "(无正文)") + '</div>';
-      if (e.understanding || hasAdvice) card += '<div class="journal-response">';
-      if (e.understanding) card += '<h3>理解与回应</h3><div>' + md(e.understanding) + '</div>';
-      if (hasAdvice) {
-        card += '<h3>AI 建议</h3><ul class="plain">';
-        e.advice.forEach(function (a, i) {
-          var advice = adviceText(a);
-          if (!advice) return;
-          var html = md(advice).replace(/\n/g, "<br>")
-            .replace(/(^|<br>)((?:观察|建议|目的)[:：])/g, '$1<b>$2</b>');
-          card += '<li><div class="tx">' + html + '</div></li>';
-        });
-        card += "</ul>";
-      }
-      if (e.adviceRefs && e.adviceRefs.length) {
-        card += '<div class="advice-refs"><span class="hint">参考历史日志</span><div class="row">' +
-          e.adviceRefs.map(function (ref) {
-            var label = (ref.date ? esc(ref.date) + " " : "") + "日志 #" + esc(ref.id);
-            return '<button type="button" class="btn small ghost source-link" data-source="' + esc(ref.id) + '">' + label + "</button>";
-          }).join("") + "</div></div>";
-      }
-      if (e.understanding || hasAdvice) card += '</div>';
-      card += '</div>';
-      card += '<div class="ebody" data-eb="复盘"' + (tab === "复盘" ? "" : " hidden") + ">";
-      if (e.growth) card += '<div class="hint" style="margin-top:8px;color:var(--fg)">成长观察</div><div>' + md(e.growth) + "</div>";
-      if (e.summary) card += '<div class="hint" style="margin-top:8px;color:var(--fg)">内容提炼</div><div>' + md(e.summary) + "</div>";
-      if (e.takeaway) card += '<div class="takeaway">“' + esc(e.takeaway) + "”</div>";
-      if (!e.growth && !e.summary && !e.takeaway) card += '<span class="hint">(本次无额外复盘内容)</span>';
-      card += "</div>";
-      card += '<div class="ebody" data-eb="记忆"' + (tab === "记忆" ? "" : " hidden") + ">";
-      if (e.mempack && e.mempack.length) {
-        card += '<ul class="plain">';
-        e.mempack.forEach(function (m) { card += "<li>" + esc(typeof m === "string" ? m : m.text) + "</li>"; });
-        card += "</ul>";
-      } else card += '<span class="hint">(本次无记忆更新)</span>';
-      card += "</div>";
-      card += '<div class="ebody" data-eb="画像"' + (tab === "画像" ? "" : " hidden") + ">";
-      if (e.profileDelta) card += esc(e.profileDelta) + (e.evi ? '<div><span class="chip acc">证据 ' + esc(e.evi) + "</span></div>" : "");
-      else card += '<span class="hint">(本次画像不变)</span>';
-      card += "</div>";
-      if (e.events && e.events.length) {
-        card += '<div class="hint" style="margin-top:8px">本次事件:</div><ul class="plain">';
-        e.events.forEach(function (ev) {
-          card += '<li><span class="chip">' + esc(ev.type) + '</span> <b>' + esc(ev.title) + "</b>" +
-               (ev.description ? " — " + esc(ev.description) : "") + "</li>";
-        });
-        card += "</ul>";
-      }
-      if (e.raw) card += '<details style="margin-top:8px"><summary>原始口述</summary><div class="hint" style="white-space:pre-wrap">' + esc(e.raw) + "</div></details>";
-      card += '<div class="row" style="margin-top:8px"><button class="btn danger small" data-del="' + e.id + '">删除</button></div>';
-      return card + "</div></div>";  // 关 efull + ecard
-    }).join("");
-    return hs + "</div></div>";  // 关 dbody + dgroup
-  }).join("");
-  if (_pendingNew) {
-    // 置顶骨架卡片:提交后立刻可见"正在整理",完成由 _jumpToNew 填充真卡片
-    h = '<div class="card" style="padding:12px 14px;display:flex;align-items:center;gap:10px">' +
-        '<span class="spin2"></span><div><b>正在整理刚才提交的日志</b>' +
-        '<div class="hint" id="pendStage">排队/处理中…</div></div></div>' + h;
-  }
-  if (!state.selectedDate && state.hasMoreEntries) {
-    h += '<div class="load-more-wrap"><button type="button" class="btn ghost" id="btnLoadMoreEntries">加载更早日志</button></div>';
-  }
-  box.innerHTML = h;
-  var moreBtn = $("btnLoadMoreEntries");
-  if (moreBtn) moreBtn.onclick = function () { loadMoreEntries(); };
+}
 
-  box.querySelectorAll(".dhead").forEach(function (b) {
-    b.onclick = function () {
-      var k = b.dataset.date;
-      if (_openDates[k]) delete _openDates[k]; else _openDates[k] = true;
-      renderLog();
-      var el = box.querySelector('.dhead[data-date="' + k + '"]');
-      if (el) el.scrollIntoView({ block: "start" });  // 展开后把该日期滚回视野
-    };
-  });
-  box.querySelectorAll(".ehead").forEach(function (b) {
-    b.onclick = function () {
-      var id = +b.closest(".ecard").dataset.eid;
-      if (_openEntries[id]) delete _openEntries[id]; else _openEntries[id] = true;
-      renderLog();
-      var el = box.querySelector('.ecard[data-eid="' + id + '"]');
-      if (el) el.scrollIntoView({ block: "nearest" });
-    };
-  });
-  box.querySelectorAll(".etabs button").forEach(function (b) {
-    b.onclick = function (e) {
-      e.stopPropagation();
+function timelineCardPreview(e) {
+  var journal = splitJournalTitle(e.polished);
+  var body = mdText(withoutJournalNotes(journal.body)).replace(/\s+/g, " ").trim();
+  if (!body) body = mdText(e.summary || e.raw || "").replace(/\s+/g, " ").trim();
+  var title = (journal.title || "").trim();
+  if (title && body === title) body = "";
+  return { title: title, excerpt: body || (title ? "" : "(无正文)") };
+}
+
+function entryTitle(e) {  // 兜底单行标题
+  var p = timelineCardPreview(e);
+  return p.title || p.excerpt || "(无正文)";
+}
+
+function buildReaderHtml(e, animate) {
+  var tab = _activeTab[e.id] || "整理";
+  var dateKey = (e.date || "").slice(0, 10);
+  var mood = dateKey ? (state.moods[dateKey] || "") : "";
+  var moodEmoji = mood ? (MOOD_EMOJI[mood] || "") : "";
+  var journal = splitJournalTitle(e.polished);
+  var visibleBody = withoutJournalNotes(journal.body);
+  var isPeriodSummary = e.mode === "/月总结" || e.mode === "/周总结";
+  var hasAdvice = (e.advice || []).some(function (a) { return Boolean(adviceText(a)); });
+  var hasRefs = !!(e.adviceRefs && e.adviceRefs.length);
+  var hasResponse = Boolean(e.understanding || e.perspective || hasAdvice || hasRefs);
+
+  var card = '<article class="card tl-reader ecard' + (animate && !prefersReducedMotion() ? " switching" : "") + '" id="tlReader" data-eid="' + e.id + '">';
+  card += '<div class="tl-reader-head">' +
+    '<div class="tl-reader-meta">' +
+    '<span class="tl-reader-date">' + esc(fmtDate(dateKey || e.date)) + '</span>' +
+    (moodEmoji ? ' <span class="tl-mood" title="' + esc(mood) + '">' + esc(moodEmoji) + '</span>' : "") +
+    (e.mode ? ' <span class="chip">' + esc(e.mode) + '</span>' : "") +
+    '</div>' +
+    (journal.title ? '<h2 class="tl-reader-title">' + esc(journal.title) + '</h2>' : "") +
+    '</div>';
+
+  if (e.warning) card += '<div class="review-notice">' + esc(e.warning) + '</div>';
+  if (e.derivedStale) {
+    var repBusy = !!_reprocessing[e.id];
+    card += '<div class="review-notice"><div>正文已修改。旧复盘、记忆和事件尚未重新核对，请勿直接沿用其中的事实。</div>' +
+      '<div class="row" style="margin-top:6px"><button type="button" class="btn small" data-reprocess="' + e.id + '"' +
+      (repBusy ? ' disabled' : '') + '>' + (repBusy ? '正在按修订正文重新分析…' : '按修订正文重新分析') + '</button></div></div>';
+  }
+  card += '<div class="etabs">' +
+    '<button type="button"' + (tab === "整理" ? ' class="active"' : "") + ' data-et="整理">整理</button>' +
+    '<button type="button"' + (tab === "复盘" ? ' class="active"' : "") + ' data-et="复盘">复盘</button>' +
+    '<button type="button"' + (tab === "记忆" ? ' class="active"' : "") + ' data-et="记忆">记忆</button>' +
+    '<button type="button"' + (tab === "画像" ? ' class="active"' : "") + ' data-et="画像">画像</button></div>';
+
+  card += '<div class="ebody" data-eb="整理"' + (tab === "整理" ? "" : " hidden") + '>' +
+    '<div class="row journal-actions">' +
+    (journal.title ? '<button type="button" class="btn small ghost" data-copy-title="' + e.id + '">复制标题</button>' : "") +
+    (visibleBody ? '<button type="button" class="btn small" data-copy="' + e.id + '">复制正文</button>' : "") +
+    '<button type="button" class="btn small ghost" data-edit="' + e.id + '">编辑正文</button></div>' +
+    '<div class="journal-text">' + (isPeriodSummary ? mdWithRefs(visibleBody || "(无正文)", e.adviceRefs) : md(visibleBody || "(无正文)")) + '</div>';
+  if (hasResponse) card += '<div class="journal-response">';
+  if (e.understanding) card += '<h3>理解与回应</h3><div>' + mdWithRefs(e.understanding, e.adviceRefs) + '</div>';
+  if (e.perspective) card += '<h3>另一个值得考虑的角度 <span class="chip">推测</span></h3><div class="perspective-box">' + mdWithRefs(e.perspective, e.adviceRefs) + '</div>';
+  if (hasAdvice) {
+    card += '<h3>AI 建议</h3><ul class="plain">';
+    e.advice.forEach(function (a) {
+      var advice = adviceText(a);
+      if (!advice) return;
+      var html = mdWithRefs(advice, e.adviceRefs).replace(/\n/g, "<br>")
+        .replace(/(^|<br>)((?:观察|建议|目的)[:：])/g, '$1<b>$2</b>');
+      card += '<li><div class="tx">' + html + '</div></li>';
+    });
+    card += "</ul>";
+  }
+  if (hasRefs) {
+    card += '<div class="advice-refs"><span class="hint">参考历史日志</span><div class="row">' +
+      e.adviceRefs.map(function (ref) {
+        var label = (ref.date ? esc(ref.date) + " " : "") + "日志 #" + esc(ref.id);
+        return '<button type="button" class="btn small ghost source-link" data-source="' + esc(ref.id) + '">' + label + "</button>";
+      }).join("") + "</div></div>";
+  }
+  if (hasResponse) card += '</div>';
+  card += '</div>';
+
+  card += '<div class="ebody" data-eb="复盘"' + (tab === "复盘" ? "" : " hidden") + '>';
+  if (e.growth) card += '<div class="hint" style="margin-top:8px;color:var(--fg)">成长观察</div><div>' + md(e.growth) + "</div>";
+  if (e.summary) card += '<div class="hint" style="margin-top:8px;color:var(--fg)">内容提炼</div><div>' + md(e.summary) + "</div>";
+  if (e.takeaway) card += '<div class="takeaway">“' + esc(e.takeaway) + "”</div>";
+  if (!e.growth && !e.summary && !e.takeaway) card += '<span class="hint">(本次无额外复盘内容)</span>';
+  card += "</div>";
+
+  card += '<div class="ebody" data-eb="记忆"' + (tab === "记忆" ? "" : " hidden") + '>';
+  if (e.mempack && e.mempack.length) {
+    card += '<ul class="plain">';
+    e.mempack.forEach(function (m) { card += "<li>" + esc(typeof m === "string" ? m : m.text) + "</li>"; });
+    card += "</ul>";
+  } else card += '<span class="hint">(本次无记忆更新)</span>';
+  card += "</div>";
+
+  card += '<div class="ebody" data-eb="画像"' + (tab === "画像" ? "" : " hidden") + '>';
+  if (e.profileDelta) card += esc(e.profileDelta) + (e.evi ? '<div><span class="chip acc">证据 ' + esc(e.evi) + "</span></div>" : "");
+  else card += '<span class="hint">(本次画像不变)</span>';
+  card += "</div>";
+
+  if (e.events && e.events.length) {
+    card += '<div class="hint" style="margin-top:10px">本次事件:</div><ul class="plain">';
+    e.events.forEach(function (ev) {
+      card += '<li><span class="chip">' + esc(ev.type) + '</span> <b>' + esc(ev.title) + "</b>" +
+        (ev.description ? " — " + esc(ev.description) : "") + "</li>";
+    });
+    card += "</ul>";
+  }
+  if (e.raw) card += '<details style="margin-top:10px"><summary>原始口述</summary><div class="hint" style="white-space:pre-wrap">' + esc(e.raw) + "</div></details>";
+  card += '<div class="row" style="margin-top:10px"><button type="button" class="btn danger small" data-del="' + e.id + '">删除</button></div>';
+  card += "</article>";
+  return card;
+}
+
+function bindReaderEvents(root) {
+  if (!root) return;
+  root.querySelectorAll(".etabs button").forEach(function (b) {
+    b.onclick = function (ev) {
+      ev.stopPropagation();
       var card = b.closest(".ecard");
-      _activeTab[+card.dataset.eid] = b.dataset.et;  // 记住页签,重渲染不弹回
+      _activeTab[+card.dataset.eid] = b.dataset.et;
       card.querySelectorAll(".etabs button").forEach(function (x) { x.classList.remove("active"); });
       b.classList.add("active");
       card.querySelectorAll(".ebody").forEach(function (x) { x.hidden = x.dataset.eb !== b.dataset.et; });
     };
   });
-  bindSourceLinks(box);
-  box.querySelectorAll("[data-copy], [data-copy-title]").forEach(function (b) {
+  bindSourceLinks(root);
+  root.querySelectorAll("[data-copy], [data-copy-title]").forEach(function (b) {
     b.onclick = function () {
       var card = b.closest(".ecard");
       var e = state.entries.filter(function (x) { return String(x.id) === card.dataset.eid; })[0];
@@ -745,7 +786,7 @@ function renderLog() {
       });
     };
   });
-  box.querySelectorAll("[data-edit]").forEach(function (b) {
+  root.querySelectorAll("[data-edit]").forEach(function (b) {
     b.onclick = function () {
       var card = b.closest(".ecard");
       var e = state.entries.filter(function (x) { return String(x.id) === card.dataset.eid; })[0];
@@ -753,8 +794,8 @@ function renderLog() {
       _editingEntry = e.id;
       var body = card.querySelector('.ebody[data-eb="整理"]');
       body.innerHTML = '<textarea rows="12">' + esc(e.polished || "") + "</textarea>" +
-        '<div class="row" style="margin-top:6px"><button class="btn small" data-esave="' + e.id + '">保存</button>' +
-        '<button class="btn small ghost" data-ecancel>取消</button>' +
+        '<div class="row" style="margin-top:6px"><button type="button" class="btn small" data-esave="' + e.id + '">保存</button>' +
+        '<button type="button" class="btn small ghost" data-ecancel>取消</button>' +
         '<span class="hint" style="margin:0">只改整理稿;原始口述保留在下方。</span></div>';
       body.querySelector("[data-ecancel]").onclick = function () { _editingEntry = null; renderLog(); };
       body.querySelector("[data-esave]").onclick = function () {
@@ -762,13 +803,14 @@ function renderLog() {
         if (!val) { toast("正文不能为空"); return; }
         api("PATCH", "/api/entries/" + e.id, { polished: val }).then(function () {
           _editingEntry = null;
+          _selectedEntryId = e.id;
           refreshAll();
           toast("正文已更新");
         }).catch(function (err) { toast(err.message); });
       };
     };
   });
-  box.querySelectorAll("[data-reprocess]").forEach(function (b) {
+  root.querySelectorAll("[data-reprocess]").forEach(function (b) {
     b.onclick = function () {
       var eid = +b.dataset.reprocess;
       if (_reprocessing[eid]) return;
@@ -776,6 +818,7 @@ function renderLog() {
       b.textContent = "正在提交重新分析…";
       api("POST", "/api/entries/" + eid + "/reprocess").then(function (r) {
         _reprocessing[eid] = r.jobId;
+        _selectedEntryId = eid;
         renderLog();
         pollReprocess(r.jobId, eid);
       }).catch(function (err) {
@@ -785,16 +828,288 @@ function renderLog() {
       });
     };
   });
-  box.querySelectorAll("[data-del]").forEach(function (b) {
+  root.querySelectorAll("[data-del]").forEach(function (b) {
     b.onclick = function () {
       if (!confirm("删除这条日志?已确认的记忆和待办会保留。")) return;
-      var delId = b.dataset.del;
+      var delId = +b.dataset.del;
+      var idx = _tlVisibleEntries.findIndex(function (x) { return x.id === delId; });
+      var nextEntry = _tlVisibleEntries[idx + 1] || _tlVisibleEntries[idx - 1] || null;
       api("DELETE", "/api/entries/" + delId).then(function () {
         delete _pinnedEntryIds[delId];
+        _selectedEntryId = nextEntry ? nextEntry.id : null;
         refreshAll();
         toast("已删除");
       }).catch(function (err) { toast(err.message); });
     };
+  });
+}
+
+function scrollTimelineToEntry(eid, instant) {
+  var track = $("tlTrack");
+  if (!track || !track.querySelector) return;
+  var slot = track.querySelector('.tl-slot[data-eid="' + eid + '"]');
+  if (!slot) return;
+  var targetLeft = Math.max(0, (slot.offsetLeft || 0) - (track.offsetLeft || 0) - 4);
+  var smooth = !instant && !prefersReducedMotion();
+  _tlProgrammaticUntil = Date.now() + (smooth ? 420 : 120);
+  if (typeof track.scrollTo === "function") {
+    track.scrollTo({ left: targetLeft, behavior: smooth ? "smooth" : "auto" });
+  } else {
+    track.scrollLeft = targetLeft;
+  }
+}
+
+function selectTimelineEntry(eid, opts) {
+  opts = opts || {};
+  if (_editingEntry !== null && _editingEntry !== eid) {
+    toast("请先保存或取消正在编辑的正文");
+    return;
+  }
+  var idx = _tlVisibleEntries.findIndex(function (x) { return x.id === eid; });
+  if (idx < 0) return;
+  var entry = _tlVisibleEntries[idx];
+  var changed = _selectedEntryId !== eid;
+  _selectedEntryId = eid;
+
+  var track = $("tlTrack");
+  if (track && track.querySelectorAll) {
+    track.querySelectorAll(".tl-slot[data-eid]").forEach(function (slot) {
+      var active = String(slot.dataset.eid) === String(eid);
+      if (slot.classList) {
+        if (active) slot.classList.add("selected");
+        else slot.classList.remove("selected");
+      }
+      var btn = slot.querySelector ? slot.querySelector(".tl-card") : null;
+      if (btn && btn.setAttribute) {
+        btn.setAttribute("aria-selected", active ? "true" : "false");
+        if (active) btn.setAttribute("aria-current", "true");
+        else if (btn.removeAttribute) btn.removeAttribute("aria-current");
+      }
+    });
+  }
+  var counter = $("tlCounter");
+  if (counter) counter.textContent = "第 " + (idx + 1) + " / " + _tlVisibleEntries.length + " 篇";
+  var prevBtn = $("btnTlPrev");
+  var nextBtn = $("btnTlNext");
+  if (prevBtn) prevBtn.disabled = idx <= 0;
+  if (nextBtn) nextBtn.disabled = idx >= _tlVisibleEntries.length - 1;
+  if (opts.scroll) scrollTimelineToEntry(eid, !!opts.instant);
+
+  var wrap = $("tlReaderWrap");
+  if (wrap && (changed || opts.forceReader)) {
+    wrap.innerHTML = buildReaderHtml(entry, opts.animate !== false);
+    bindReaderEvents(wrap);
+  }
+}
+
+function detectSettledTimelineEntry() {
+  var track = $("tlTrack");
+  if (!track || !track.querySelectorAll) return;
+  var slots = track.querySelectorAll(".tl-slot[data-eid]");
+  if (!slots || !slots.length) return;
+  var scrollLeft = track.scrollLeft || 0;
+  var baseLeft = (track.offsetLeft || 0) + 4;
+  var bestEid = null;
+  var bestDist = Infinity;
+  slots.forEach(function (slot) {
+    var pos = (slot.offsetLeft || 0) - baseLeft;
+    var dist = Math.abs(pos - scrollLeft);
+    if (dist < bestDist) {
+      bestDist = dist;
+      bestEid = +slot.dataset.eid;
+    }
+  });
+  if (bestEid !== null && bestEid !== _selectedEntryId) {
+    selectTimelineEntry(bestEid, { scroll: false, animate: true });
+  }
+}
+
+function renderLog(opts) {
+  opts = opts || {};
+  if (_editingEntry !== null) return;
+  var box = $("logList");
+  var prevAnchor = opts.preserveAnchor || getTimelineAnchor();
+  var prevTrack = $("tlTrack");
+  var prevScroll = prevTrack && typeof prevTrack.scrollLeft === "number" ? prevTrack.scrollLeft : null;
+  var prevSelected = _selectedEntryId;
+
+  var sourceEntries = state.entries || [];
+  var filtered = state.selectedDate
+    ? sourceEntries.filter(function (e) { return (e.date || "").slice(0, 10) === state.selectedDate; })
+    : sourceEntries;
+  var visibleEntries = sortTimelineEntries(filtered);
+  _tlVisibleEntries = visibleEntries;
+
+  if (!visibleEntries.length && !_pendingNew) {
+    _selectedEntryId = null;
+    if (state.selectedDate) {
+      box.innerHTML = '<div class="card empty">这一天（' + esc(state.selectedDate) + '）没有日志记录。<br>' +
+        '<button type="button" class="btn ghost small" id="btnLogShowAll" style="margin-top:10px">显示全部日志</button></div>';
+      var showAllBtn = $("btnLogShowAll");
+      if (showAllBtn) showAllBtn.onclick = function () { selectCalendarDate(""); };
+      return;
+    }
+    box.innerHTML = '<div class="card empty">还没有归档的日志。<br>回「记录」页,说第一段吧。</div>';
+    return;
+  }
+
+  var pendingHtml = "";
+  if (_pendingNew) {
+    pendingHtml = '<div class="card" style="padding:12px 14px;display:flex;align-items:center;gap:10px">' +
+      '<span class="spin2"></span><div><b>正在整理刚才提交的日志</b>' +
+      '<div class="hint" id="pendStage">排队/处理中…</div></div></div>';
+  }
+  if (!visibleEntries.length) {
+    box.innerHTML = pendingHtml;
+    return;
+  }
+
+  var scrollToSelected = !!opts.scrollToSelected;
+  if (_jumpToNew && visibleEntries.length) {
+    if (_jumpToNew === true) {
+      _selectedEntryId = visibleEntries[0].id;
+      _jumpToNew = false;
+      scrollToSelected = true;
+    } else {
+      var ne = visibleEntries.filter(function (e) { return e.id === _jumpToNew; })[0];
+      if (ne) {
+        _selectedEntryId = ne.id;
+        _jumpToNew = false;
+        scrollToSelected = true;
+      }
+    }
+  }
+  var selIdx = visibleEntries.findIndex(function (e) { return e.id === _selectedEntryId; });
+  if (selIdx < 0) {
+    selIdx = 0;
+    _selectedEntryId = visibleEntries[0].id;
+  }
+  var selectedEntry = visibleEntries[selIdx];
+
+  var tlHead = '<div class="tl-bar">' +
+    '<div class="tl-bar-left"><strong>' + esc(state.selectedDate ? fmtDate(state.selectedDate) : "日志时间轴") + '</strong>' +
+    ' <span class="hint" id="tlCounter">第 ' + (selIdx + 1) + ' / ' + visibleEntries.length + ' 篇</span></div>' +
+    '<div class="tl-bar-right">' +
+    (visibleEntries.length > 1
+      ? '<div class="tl-nav">' +
+          '<button type="button" class="btn ghost small tl-nav-btn" id="btnTlPrev" aria-label="上一篇（较新）"' + (selIdx <= 0 ? ' disabled' : '') + '>‹</button>' +
+          '<button type="button" class="btn ghost small tl-nav-btn" id="btnTlNext" aria-label="下一篇（更早）"' + (selIdx >= visibleEntries.length - 1 ? ' disabled' : '') + '>›</button>' +
+        '</div>'
+      : '') +
+    (state.selectedDate ? '<button type="button" class="btn ghost small" id="btnTimelineShowAll">显示全部</button>' : '<span class="hint tl-swipe-hint">左滑翻更早 ›</span>') +
+    '</div></div>';
+
+  var cardsHtml = visibleEntries.map(function (e) {
+    var active = e.id === selectedEntry.id;
+    var dateKey = (e.date || "").slice(0, 10);
+    var mood = dateKey ? (state.moods[dateKey] || "") : "";
+    var moodEmoji = mood ? (MOOD_EMOJI[mood] || "") : "";
+    var prev = timelineCardPreview(e);
+    return '<div class="tl-slot' + (active ? " selected" : "") + '" data-eid="' + e.id + '" data-date="' + esc(dateKey) + '">' +
+      '<div class="tl-axis">' +
+        '<span class="tl-dot" aria-hidden="true"></span>' +
+        '<span class="tl-date">' + esc(fmtTimelineDate(dateKey || e.date)) + '</span>' +
+        (moodEmoji ? '<span class="tl-mood" title="' + esc(mood) + '">' + esc(moodEmoji) + '</span>' : "") +
+        (e.mode ? '<span class="chip tl-mode">' + esc(e.mode) + '</span>' : "") +
+      '</div>' +
+      '<button type="button" class="tl-card" role="tab" aria-selected="' + (active ? "true" : "false") + '"' + (active ? ' aria-current="true"' : "") + ' data-tl-select="' + e.id + '">' +
+        (prev.title ? '<div class="tl-title">' + esc(prev.title) + '</div>' : "") +
+        (prev.excerpt ? '<div class="tl-excerpt' + (prev.title ? "" : " tl-excerpt-only") + '">' + esc(prev.excerpt) + '</div>' : "") +
+      '</button>' +
+    '</div>';
+  }).join("");
+
+  if (!state.selectedDate && state.hasMoreEntries) {
+    cardsHtml += '<div class="tl-slot tl-more-slot">' +
+      '<div class="tl-axis"><span class="tl-dot tl-dot-more" aria-hidden="true"></span><span class="tl-date">更早记录</span></div>' +
+      '<button type="button" class="tl-card tl-more-card" id="btnLoadMoreEntries">加载更早日志</button>' +
+    '</div>';
+  }
+
+  var isSingleCard = visibleEntries.length === 1 && (state.selectedDate || !state.hasMoreEntries);
+  var h = pendingHtml +
+    '<div class="tl-shell">' + tlHead +
+      '<div class="tl-track' + (isSingleCard ? " single" : "") + '" id="tlTrack" role="tablist" aria-label="日志时间轴">' + cardsHtml + '</div>' +
+    '</div>' +
+    '<div id="tlReaderWrap">' + buildReaderHtml(selectedEntry, !!opts.animateReader) + '</div>';
+
+  box.innerHTML = h;
+
+  var showAllTl = $("btnTimelineShowAll");
+  if (showAllTl) showAllTl.onclick = function () { selectCalendarDate(""); };
+  var prevTlBtn = $("btnTlPrev");
+  if (prevTlBtn) {
+    prevTlBtn.onclick = function () {
+      var curIdx = _tlVisibleEntries.findIndex(function (x) { return x.id === _selectedEntryId; });
+      if (curIdx > 0) selectTimelineEntry(_tlVisibleEntries[curIdx - 1].id, { scroll: true, animate: true });
+    };
+  }
+  var nextTlBtn = $("btnTlNext");
+  if (nextTlBtn) {
+    nextTlBtn.onclick = function () {
+      var curIdx = _tlVisibleEntries.findIndex(function (x) { return x.id === _selectedEntryId; });
+      if (curIdx >= 0 && curIdx < _tlVisibleEntries.length - 1) {
+        selectTimelineEntry(_tlVisibleEntries[curIdx + 1].id, { scroll: true, animate: true });
+      }
+    };
+  }
+  var moreBtn = $("btnLoadMoreEntries");
+  if (moreBtn) moreBtn.onclick = function () { loadMoreEntries(); };
+
+  box.querySelectorAll("[data-tl-select]").forEach(function (btn) {
+    btn.onclick = function () {
+      selectTimelineEntry(+btn.dataset.tlSelect, { scroll: true, animate: true });
+    };
+  });
+
+  var track = $("tlTrack");
+  if (track && track.addEventListener) {
+    function cancelProgrammatic() { _tlProgrammaticUntil = 0; }
+    track.addEventListener("pointerdown", cancelProgrammatic, { passive: true });
+    track.addEventListener("touchstart", cancelProgrammatic, { passive: true });
+    track.addEventListener("wheel", cancelProgrammatic, { passive: true });
+    track.addEventListener("scroll", function () {
+      if (Date.now() < _tlProgrammaticUntil) return;
+      clearTimeout(_tlScrollTimer);
+      _tlScrollTimer = setTimeout(detectSettledTimelineEntry, 140);
+    }, { passive: true });
+    track.addEventListener("scrollend", function () {
+      if (Date.now() < _tlProgrammaticUntil) return;
+      clearTimeout(_tlScrollTimer);
+      detectSettledTimelineEntry();
+    });
+    track.addEventListener("keydown", function (ev) {
+      if (ev.key !== "ArrowLeft" && ev.key !== "ArrowRight") return;
+      var curIdx = _tlVisibleEntries.findIndex(function (x) { return x.id === _selectedEntryId; });
+      if (curIdx < 0) return;
+      var nextIdx = ev.key === "ArrowRight" ? curIdx + 1 : curIdx - 1;
+      if (nextIdx >= 0 && nextIdx < _tlVisibleEntries.length) {
+        ev.preventDefault();
+        selectTimelineEntry(_tlVisibleEntries[nextIdx].id, { scroll: true, animate: true });
+      }
+    });
+  }
+
+  bindReaderEvents($("tlReaderWrap"));
+
+  if (opts.preserveAnchor && track) {
+    restoreTimelineAnchor(opts.preserveAnchor);
+  } else if (typeof opts.preserveScrollLeft === "number" && track) {
+    _tlProgrammaticUntil = Date.now() + 180;
+    track.scrollLeft = opts.preserveScrollLeft;
+  } else if (scrollToSelected) {
+    scrollTimelineToEntry(_selectedEntryId, !opts.smoothScroll);
+  } else if (prevAnchor && prevSelected === _selectedEntryId && track) {
+    restoreTimelineAnchor(prevAnchor);
+  } else if (prevScroll !== null && prevSelected === _selectedEntryId && track) {
+    _tlProgrammaticUntil = Date.now() + 180;
+    track.scrollLeft = prevScroll;
+  }
+}
+
+if (typeof window !== "undefined" && window.addEventListener) {
+  window.addEventListener("resize", function () {
+    if (_selectedEntryId && $("tlTrack")) scrollTimelineToEntry(_selectedEntryId, true);
   });
 }
 
@@ -1025,13 +1340,12 @@ function openEntryById(eid) {
       state.selectedDate = "";
       renderCalendar();
     }
-    _openDates = _openDates || {};
-    _openDates[entryDate || "未注明日期"] = true;
-    _openEntries[entry.id] = true;
+    _selectedEntryId = entry.id;
     _activeTab[entry.id] = "整理";
-    renderLog(); switchPane("log");
-    var el = document.querySelector('.ecard[data-eid="' + entry.id + '"]');
-    if (el) el.scrollIntoView({ block: "start" });
+    switchPane("log");
+    renderLog({ scrollToSelected: true, smoothScroll: true, animateReader: true });
+    var el = document.querySelector(".tl-shell") || document.querySelector('.ecard[data-eid="' + entry.id + '"]');
+    if (el && el.scrollIntoView) el.scrollIntoView({ block: "start" });
   }).catch(function (e) { toast(e.message); });
 }
 
@@ -1060,7 +1374,7 @@ function pollReprocess(jid, eid) {
       clearInterval(timer);
       delete _reprocessing[eid];
       if (job.status === "done") {
-        _openEntries[eid] = true;
+        _selectedEntryId = eid;
         refreshAll();
         toast("已按修订正文重新分析");
       } else {
@@ -1143,14 +1457,9 @@ function refreshJobs() {
           if (retried && retried.target_entry_id !== null && retried.target_entry_id !== undefined) {
             var teid = retried.target_entry_id;
             _reprocessing[teid] = r.jobId;
-            _openEntries[teid] = true;
-            var matched = state.entries.filter(function (x) { return x.id === teid; })[0];
-            if (matched) {
-              _openDates = _openDates || {};
-              _openDates[(matched.date || "").slice(0, 10) || "未注明日期"] = true;
-            }
-            renderLog();
+            _selectedEntryId = teid;
             switchPane('log');
+            renderLog({ scrollToSelected: true });
             pollReprocess(r.jobId, teid);
             return;
           }
@@ -1263,13 +1572,14 @@ function loadCalendar(monthStr) {
     });
     Object.keys(incomingMoods).forEach(function (k) { state.moods[k] = incomingMoods[k]; });
     renderCalendar();
+    renderLog();
   }).catch(function () {});
 }
 
 function selectCalendarDate(dateStr) {
   state.selectedDate = (state.selectedDate === dateStr) ? "" : (dateStr || "");
   renderCalendar();
-  renderLog();
+  renderLog({ scrollToSelected: true, animateReader: true });
   if (state.selectedDate) {
     api("GET", "/api/entries?date=" + encodeURIComponent(state.selectedDate)).then(function (dayEntries) {
       if (!Array.isArray(dayEntries)) return;
@@ -1279,7 +1589,7 @@ function selectCalendarDate(dateStr) {
       dayEntries.forEach(function (e) {
         if (!byId[e.id]) { state.entries.push(e); added = true; }
       });
-      if (added) renderLog();
+      if (added) renderLog({ scrollToSelected: true });
     }).catch(function () {});
   }
 }
@@ -1294,6 +1604,7 @@ function saveMood(dateStr, mood) {
     if (res.mood) state.moods[dateStr] = res.mood;
     else delete state.moods[dateStr];
     renderCalendar();
+    renderLog();
     toast(res.mood ? ("已记录心情：" + (MOOD_EMOJI[res.mood] || "") + " " + res.mood) : "已清除心情");
   }).catch(function (e) { toast(e.message); });
 }
