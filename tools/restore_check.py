@@ -24,6 +24,12 @@ def verify_restore_equivalence(backup, first, second):
                 for m in data['profile'].get('items', [])}
     assert signatures(backup) == signatures(first), 'Memory evidence mismatch'
 
+    def review_flags(data):
+        return {(m['section'], m['text']): bool(m.get('reviewNeeded'))
+                for m in data['profile'].get('items', [])}
+    assert review_flags(backup) == review_flags(first), 'Archive reviewNeeded mismatch'
+    assert review_flags(first) == review_flags(second), 'Repeated import changed reviewNeeded'
+
     def advice_ref_signatures(data):
         by_id = {e['id']: _entry_sig(e) for e in data['entries']}
         return {

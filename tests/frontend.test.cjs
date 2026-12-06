@@ -12,7 +12,7 @@ function mkEl() {
 }
 function harness(opts) {
   opts = opts || {};
-  const nodes = new Map(), data = new Map();
+  const nodes = new Map(), data = new Map(), sdata = new Map();
   function element(id) {
     if (!nodes.has(id)) nodes.set(id, mkEl());
     return nodes.get(id);
@@ -26,9 +26,10 @@ function harness(opts) {
       execCommand:()=>true},
     window:{scrollTo(){}}, location:{reload(){}},
     localStorage:{getItem:k=>data.get(k)||null,setItem:(k,v)=>data.set(k,String(v)),removeItem:k=>data.delete(k)},
-    fetch:()=>new Promise(()=>{}), setTimeout(){},clearTimeout(){},setInterval(){return 1},clearInterval(){}});
+    sessionStorage:opts.noSessionStorage ? undefined : {getItem:k=>sdata.get(k)||null,setItem:(k,v)=>sdata.set(k,String(v)),removeItem:k=>sdata.delete(k)},
+    fetch:opts.fetch || (()=>new Promise(()=>{})), setTimeout(){},clearTimeout(){},setInterval(){return 1},clearInterval(){}});
   vm.runInContext(source, context);
-  return {context,data,element};
+  return {context,data,sdata,element};
 }
 
 test('draft preserves exact text, mode and selected historical date',()=>{
@@ -292,4 +293,84 @@ test('ask advisor renders advice cards safely, cross-month mood emoji, and copy 
   const indexHtml=fs.readFileSync('static/index.html','utf8');
   assert.match(indexHtml,/id="askChips"/);
   assert.match(indexHtml,/id="btnAskCancel"/);
+  assert.match(indexHtml,/id="askFollowupBar"/);
+});
+
+test('load-more entries button renders only when hasMoreEntries and no selectedDate',()=>{
+  const {context:c,element:e}=harness();
+  c.state.entries=[{id:1,date:'2026-12-01',polished:'# 标题\n正文'}];
+  c.state.hasMoreEntries=true;
+  c.renderLog();
+  assert.match(e('logList').innerHTML,/id="btnLoadMoreEntries"/);
+  assert.match(e('logList').innerHTML,/加载更早日志/);
+
+  c.state.selectedDate='2026-12-01';
+  c.renderLog();
+  assert.doesNotMatch(e('logList').innerHTML,/id="btnLoadMoreEntries"/);
+
+  c.state.selectedDate='';
+  c.state.hasMoreEntries=false;
+  c.renderLog();
+  assert.doesNotMatch(e('logList').innerHTML,/id="btnLoadMoreEntries"/);
+});
+
+test('ask result renders followup/clear buttons and persists/restores via sessionStorage',()=>{
+  const {context:c,sdata,element:e}=harness();
+  const sampleRes={
+    answered:true,
+    answer:'建议先拆分任务。',
+    advice:[{title:'第一步',basis:'依据档案',steps:'列提纲',entryIds:[12]}],
+    facts:[],
+    interpretations:[],
+    sources:[{id:12,date:'2026-12-01',title:'十二月'}],
+    moodSources:[],
+    coverage:{start:'2026-11-05',end:'2026-12-04',examinedCount:1,totalInRange:1,usedProfile:true,mode:'full'}
+  };
+  c.saveLastAsk({question:'我最近卡住了怎么办？',range:'30d',start:'',end:'',result:sampleRes});
+  assert.ok(sdata.has('sg_ask_last'));
+  e('askQuestion').value='';
+  e('askResult').innerHTML='';
+  c.restoreLastAsk();
+  assert.equal(e('askQuestion').value,'我最近卡住了怎么办？');
+  assert.match(e('askResult').innerHTML,/id="btnAskFollowup"/);
+  assert.match(e('askResult').innerHTML,/id="btnAskClear"/);
+  assert.equal(e('askCard').open,true);
+
+  // Clicking followup sets followup state and unhides followup bar
+  e('btnAskFollowup').onclick();
+  assert.equal(e('askFollowupBar').hidden,false);
+  assert.match(e('askFollowupLabel').textContent,/我最近卡住了怎么办/);
+  assert.equal(e('askQuestion').value,'');
+
+  // Clicking clear removes sessionStorage entry and hides result
+  e('btnAskClear').onclick();
+  assert.equal(e('askResult').hidden,true);
+  assert.equal(e('askFollowupBar').hidden,true);
+  assert.ok(!sdata.has('sg_ask_last'));
+});
+
+test('reprocess retry routes to pollReprocess instead of pollJob and keeps composer raw untouched',async()=>{
+  const calls=[];
+  const fakeJobs=[{id:'rep-1',status:'failed',raw:'原口述',mode:'',date:'2026-12-01',created_at:'2026-12-01 10:00:00',target_entry_id:77,error:'失败'}];
+  const {context:c,element:e}=harness({
+    fetch:(url)=>{
+      calls.push(url);
+      if (url==='/api/jobs') return Promise.resolve({ok:true,status:200,json:()=>Promise.resolve(fakeJobs)});
+      if (url==='/api/jobs/rep-1/retry') return Promise.resolve({ok:true,status:200,json:()=>Promise.resolve({jobId:'rep-1'})});
+      return new Promise(()=>{});
+    }
+  });
+  let reprocessPolled=null, normalPolled=null;
+  c.pollReprocess=(jid,eid)=>{ reprocessPolled={jid,eid}; };
+  c.pollJob=(jid)=>{ normalPolled=jid; };
+  e('inRaw').value='原口述';
+  const retryBtn={disabled:false,dataset:{retryJob:'rep-1',status:'failed'}};
+  e('unfinishedBox').querySelectorAll=(sel)=> sel==='[data-retry-job]' ? [retryBtn] : [];
+  c.refreshJobs();
+  await new Promise(r=>setTimeout(r,20));
+  retryBtn.onclick();
+  await new Promise(r=>setTimeout(r,20));
+  assert.deepEqual(reprocessPolled,{jid:'rep-1',eid:77});
+  assert.equal(normalPolled,null);
+  assert.equal(e('inRaw').value,'原口述');
 });

@@ -48,6 +48,7 @@ async def lifespan(_app):
         pass
     t = threading.Thread(target=_lease_heartbeat, daemon=True)
     t.start()
+    threading.Thread(target=_backfill_embeddings, kwargs={"batch_limit": 40}, daemon=True).start()
     try:
         yield
     finally:
@@ -98,8 +99,9 @@ def search_related(conn, query_vec, top_k=5, exclude_entry=None):
          "LEFT JOIN entries en ON e.source_type='entry' AND en.id=e.source_id "
          "LEFT JOIN archive ar ON e.source_type='memory' AND ar.id=e.source_id "
          "WHERE ((e.source_type='entry' AND en.id IS NOT NULL"
-         " AND LEFT(e.content, 200)=LEFT(COALESCE(NULLIF(en.polished,''),en.raw,''),200)"
-         " AND RIGHT(e.content, 200)=RIGHT(COALESCE(NULLIF(en.polished,''),en.raw,''),200))"
+         " AND ((LEFT(e.content, 200)=LEFT(BTRIM(COALESCE(NULLIF(en.polished,''),en.raw,'')),200)"
+         " AND RIGHT(e.content, 200)=RIGHT(BTRIM(COALESCE(NULLIF(en.polished,''),en.raw,'')),200))"
+         " OR e.content=LEFT(COALESCE(NULLIF(en.polished,''),en.raw,''),2000)))"
          " OR (e.source_type='memory' AND ar.status='active')) "
          "AND (%s IS NULL OR e.source_id != %s OR e.source_type != 'entry') "
          "ORDER BY dist LIMIT 50")
@@ -137,15 +139,80 @@ def store_embedding(conn, source_type, source_id, content, vec):
                     (source_type, source_id, content, _vec_literal(vec)))
 
 
+def _backfill_embeddings(batch_limit=40):
+    """增量补齐缺失向量与旧版截断长日记向量（导入恢复/升级后自动生效，不阻塞主流程）。"""
+    if not db.vector_ok() or not config.ZHIPU_API_KEY:
+        return {"entries": 0, "memories": 0, "vectorOk": db.vector_ok()}
+    done_e = done_m = 0
+    try:
+        with db.db() as conn:
+            with conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cur:
+                cur.execute(
+                    "SELECT en.id, en.polished, en.raw, e.content AS emb_content"
+                    " FROM entries en"
+                    " LEFT JOIN embeddings e ON e.source_type='entry' AND e.source_id=en.id"
+                    " WHERE COALESCE(NULLIF(en.polished,''), en.raw, '') <> ''"
+                    " ORDER BY en.id DESC"
+                )
+                candidates = []
+                for r in cur.fetchall():
+                    content = (r["polished"] or r["raw"] or "").strip()
+                    if not content:
+                        continue
+                    target_excerpt = llm.history_excerpt(content, 2000)
+                    if r["emb_content"] != target_excerpt:
+                        candidates.append((int(r["id"]), content, target_excerpt))
+                        if len(candidates) >= batch_limit:
+                            break
+                for i in range(0, len(candidates), 10):
+                    chunk = candidates[i:i + 10]
+                    vecs = llm.embed_texts([llm.embedding_text(c[1], 1500) for c in chunk])
+                    for (eid, _c, excerpt), vec in zip(chunk, vecs):
+                        store_embedding(conn, "entry", eid, excerpt, vec)
+                        done_e += 1
+                    conn.commit()
+                cur.execute(
+                    "SELECT a.id, a.text FROM archive a"
+                    " LEFT JOIN embeddings e ON e.source_type='memory' AND e.source_id=a.id"
+                    " WHERE a.status='active' AND e.id IS NULL ORDER BY a.id DESC LIMIT %s",
+                    (batch_limit,),
+                )
+                mems = [(int(r["id"]), r["text"]) for r in cur.fetchall() if (r["text"] or "").strip()]
+                for i in range(0, len(mems), 10):
+                    chunk = mems[i:i + 10]
+                    vecs = llm.embed_texts([c[1][:1000] for c in chunk])
+                    for (aid, txt), vec in zip(chunk, vecs):
+                        store_embedding(conn, "memory", aid, txt, vec)
+                        done_m += 1
+                    conn.commit()
+    except Exception:
+        pass
+    return {"entries": done_e, "memories": done_m, "vectorOk": db.vector_ok()}
+
+
+@app.post("/api/embeddings/backfill", dependencies=[Depends(auth.require_login)])
+def backfill_embeddings_endpoint(limit: int = 40):
+    return _backfill_embeddings(batch_limit=max(1, min(100, limit)))
+
+
 # ---------- auth ----------
 
 class LoginBody(BaseModel):
     password: str
 
 
+def _client_ip(request: Request):
+    xff = (request.headers.get("x-forwarded-for") or "").strip()
+    if xff:
+        first = xff.split(",")[0].strip()
+        if first:
+            return first
+    return request.client.host if request.client else "?"
+
+
 @app.post("/api/login")
 def login(body: LoginBody, request: Request, response: Response):
-    ip = request.client.host if request.client else "?"
+    ip = _client_ip(request)
     rec = _login_fails.get(ip)
     if rec and rec[0] >= 5 and time.time() - rec[1] < 600:
         raise HTTPException(status_code=429, detail="尝试次数过多,请 10 分钟后再试")
@@ -289,6 +356,14 @@ def retry_job(jid: str, tasks: BackgroundTasks):
                 raise HTTPException(status_code=409, detail="任务已在处理或已完成，请刷新查看")
             target_eid = row.get('target_entry_id')
             expected_ver = row.get('expected_version')
+            if target_eid is not None:
+                cur.execute("SELECT content_version FROM entries WHERE id=%s", (int(target_eid),))
+                ent = cur.fetchone()
+                if not ent:
+                    cur.execute("UPDATE jobs SET status='failed', error='原日志已不存在' WHERE id=%s", (jid,))
+                    raise HTTPException(status_code=404, detail="原日志已不存在")
+                expected_ver = int(ent.get('content_version') or 1)
+                cur.execute("UPDATE jobs SET expected_version=%s WHERE id=%s", (expected_ver, jid))
             body = ProcessBody(raw=row['raw'] or '', mode=row['mode'] or '',
                                date=row['date'] or row['created_at'][:10])
     if target_eid is not None:
@@ -634,16 +709,17 @@ def _process_reprocess(jid, eid, expected_version, attempt=0):
 
 # ---------- entries ----------
 
-def _entries_with_events(conn, limit=500, exact_date=""):
+def _entries_with_events(conn, limit=500, offset=0, exact_date=""):
     """limit=None 时不截断(备份导出必须全量)。"""
     with conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cur:
         if exact_date:
             cur.execute("SELECT * FROM entries WHERE date=%s ORDER BY id DESC", (exact_date,))
+        elif limit is not None:
+            cur.execute("SELECT * FROM entries ORDER BY id DESC LIMIT %s OFFSET %s", (limit, offset))
         else:
-            cur.execute("SELECT * FROM entries ORDER BY id DESC" +
-                        (" LIMIT %d" % limit if limit else ""))
+            cur.execute("SELECT * FROM entries ORDER BY id DESC")
         entries = [db.entry_to_dict(r) for r in cur.fetchall()]
-        if exact_date:
+        if exact_date or limit is not None:
             eids = [e["id"] for e in entries]
             if eids:
                 cur.execute("SELECT * FROM events WHERE source_entry = ANY(%s) ORDER BY importance DESC, id", (eids,))
@@ -707,15 +783,17 @@ def _build_search_snippet(raw, polished, words):
 
 
 @app.get("/api/entries", dependencies=[Depends(auth.require_login)])
-def list_entries(date: str = ""):
+def list_entries(date: str = "", limit: int = 500, offset: int = 0):
     if date:
         valid = dates.valid_date(date)
         if not valid:
             raise HTTPException(status_code=400, detail="日期须为 YYYY-MM-DD")
         with db.db() as conn:
             return _entries_with_events(conn, exact_date=valid)
+    limit = max(1, min(500, limit))
+    offset = max(0, offset)
     with db.db() as conn:
-        return _entries_with_events(conn)
+        return _entries_with_events(conn, limit=limit, offset=offset)
 
 
 @app.get("/api/entries/search", dependencies=[Depends(auth.require_login)])
@@ -1256,21 +1334,20 @@ def delete_todo(tid: int):
 def get_profile():
     with db.db() as conn:
         prof = db.archive_sections(conn)
-        # 证据链:每条记忆的来源日志(日期 + 标题摘要)
-        with conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cur:
-            for item in prof["items"]:
-                srcs = item.get("sources") or []
-                if not srcs:
-                    item["evidence"] = []
-                    continue
-                cur.execute("SELECT id, date, polished, summary FROM entries WHERE id = ANY(%s)",
-                            (srcs,))
+        # 证据链:一次批量查出所有关联日志(消除 N+1 查询)
+        all_srcs = list({int(sid) for item in prof["items"] for sid in (item.get("sources") or []) if sid is not None})
+        by_id = {}
+        if all_srcs:
+            with conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cur:
+                cur.execute("SELECT id, date, polished, summary FROM entries WHERE id = ANY(%s)", (all_srcs,))
                 by_id = {r["id"]: r for r in cur.fetchall()}
-                item["evidence"] = [
-                    {"id": sid, "date": by_id[sid]["date"] if sid in by_id else "",
-                     "title": ((by_id[sid]["polished"] or by_id[sid]["summary"] or "")
-                               .strip().split("\n")[0][:50]) if sid in by_id else "(已删除)"}
-                    for sid in srcs if sid in by_id]
+        for item in prof["items"]:
+            srcs = item.get("sources") or []
+            item["evidence"] = [
+                {"id": sid, "date": by_id[sid]["date"],
+                 "title": ((by_id[sid]["polished"] or by_id[sid]["summary"] or "")
+                           .strip().split("\n")[0][:50])}
+                for sid in srcs if sid in by_id]
         return prof
 
 
@@ -1398,6 +1475,7 @@ class AskBody(BaseModel):
     question: str
     start: str = ""
     end: str = ""
+    followup: dict | None = None
 
 
 _ASK_STOP_CHARS = set("我你他她它的是了在有和与就都也很这那什么哪怎么为什么吗呢吧啊请总结回顾最近月周天年")
@@ -1455,10 +1533,11 @@ def _is_advice_question(question):
     return bool(re.search(r"怎么办|咋办|建议|如何|怎么(?:做|选|办|安排|调整|应对|改善|解决)|要不要|该不该|纠结|规划|帮我想|有什么办法", question))
 
 
-def _select_ask_entries(conn, rows, question, mood_by_date=None, max_entries=24, max_chars=40000):
+def _select_ask_entries(conn, rows, question, mood_by_date=None, priority_ids=None, max_entries=24, max_chars=40000):
     if not rows:
         return []
     mood_by_date = mood_by_date or {}
+    priority_ids = set(priority_ids or [])
     matched_moods = {m for m in config.MOOD_LABELS if m in question}
     asks_about_mood = bool(matched_moods) or any(w in question for w in ("心情", "情绪", "状态", "感受"))
     date_matchers = _ask_explicit_date_matchers(question)
@@ -1511,10 +1590,11 @@ def _select_ask_entries(conn, rows, question, mood_by_date=None, max_entries=24,
         elif asks_about_mood and day_mood:
             mood_boost = 0.20
         date_boost = 0.50 if e["dateMatch"] else 0.0
-        total_score = 0.55 * s_score + 0.35 * kw_score + 0.10 * recency + mood_boost + date_boost
+        prio_boost = 0.60 if e["id"] in priority_ids else 0.0
+        total_score = 0.55 * s_score + 0.35 * kw_score + 0.10 * recency + mood_boost + date_boost + prio_boost
         scored.append((total_score, idx, e))
 
-    # Priority: explicit date matches -> explicit mood matches -> top relevance -> evenly spaced coverage.
+    # Priority: follow-up source IDs -> explicit date matches -> explicit mood matches -> top relevance -> evenly spaced coverage.
     chosen_ids = set()
     chosen = []
     total_chars = 0
@@ -1531,6 +1611,10 @@ def _select_ask_entries(conn, rows, question, mood_by_date=None, max_entries=24,
         total_chars += cost
         return True
 
+    if priority_ids:
+        for _, _, entry in sorted(scored, key=lambda x: (-x[0], x[1])):
+            if entry["id"] in priority_ids:
+                _try_add(entry)
     for _, _, entry in sorted(scored, key=lambda x: (-x[0], x[1])):
         if entry["dateMatch"]:
             _try_add(entry)
@@ -1554,6 +1638,25 @@ def _select_ask_entries(conn, rows, question, mood_by_date=None, max_entries=24,
     return sorted(chosen, key=lambda e: (e["date"], e["id"]))
 
 
+def _sanitize_followup(raw_followup):
+    if not isinstance(raw_followup, dict):
+        return None
+    pq = str(raw_followup.get("question") or "").strip()[:300]
+    pa = str(raw_followup.get("answer") or "").strip()[:1200]
+    raw_ids = raw_followup.get("sourceIds") or raw_followup.get("source_ids") or []
+    sids = []
+    if isinstance(raw_ids, list):
+        for x in raw_ids[:10]:
+            try:
+                if not isinstance(x, bool):
+                    sids.append(int(x))
+            except (TypeError, ValueError):
+                pass
+    if not (pq or pa or sids):
+        return None
+    return {"question": pq, "answer": pa, "sourceIds": list(dict.fromkeys(sids))}
+
+
 @app.post("/api/ask", dependencies=[Depends(auth.require_login)])
 def ask_journals(body: AskBody):
     question = (body.question or "").strip()
@@ -1569,6 +1672,8 @@ def ask_journals(body: AskBody):
         raise HTTPException(status_code=400, detail="结束日期须为 YYYY-MM-DD")
     if start and end and start > end:
         raise HTTPException(status_code=400, detail="起始日期不能晚于结束日期")
+    followup = _sanitize_followup(body.followup)
+    followup_ids = followup["sourceIds"] if followup else []
 
     with db.db() as conn:
         profile_sections = db.archive_sections(conn, for_prompt=True)["sections"]
@@ -1580,7 +1685,16 @@ def ask_journals(body: AskBody):
                 " ORDER BY date DESC, id DESC",
                 (start, start, end, end),
             )
-            rows = cur.fetchall()
+            rows = list(cur.fetchall())
+            if followup_ids:
+                existing_ids = {int(r["id"]) for r in rows}
+                missing_ids = [sid for sid in followup_ids if sid not in existing_ids]
+                if missing_ids:
+                    cur.execute(
+                        "SELECT id, date, mode, raw, polished, summary FROM entries WHERE id = ANY(%s)",
+                        (missing_ids,),
+                    )
+                    rows.extend(cur.fetchall())
             cur.execute(
                 "SELECT date, mood FROM daily_moods"
                 " WHERE (%s = '' OR date >= %s) AND (%s = '' OR date <= %s)"
@@ -1589,7 +1703,7 @@ def ask_journals(body: AskBody):
             )
             mood_rows = [dict(r) for r in cur.fetchall()]
         total_in_range = len(rows)
-        is_advice = _is_advice_question(question)
+        is_advice = _is_advice_question(question) or bool(followup)
         if total_in_range == 0 and not mood_rows and not is_advice:
             return {
                 "answered": False,
@@ -1612,7 +1726,7 @@ def ask_journals(body: AskBody):
             }
         mood_by_date = {m["date"]: m["mood"] for m in mood_rows}
         entry_dates_with_entries = {r["date"] for r in rows if r["date"]}
-        examined = _select_ask_entries(conn, rows, question, mood_by_date=mood_by_date)
+        examined = _select_ask_entries(conn, rows, question, mood_by_date=mood_by_date, priority_ids=followup_ids)
         examined_ids = {e["id"] for e in examined}
         unselected_summaries = []
         if total_in_range > len(examined):
@@ -1630,7 +1744,7 @@ def ask_journals(body: AskBody):
         question, examined, (start, end), total_in_range,
         mood_rows=mood_rows, entry_dates_with_entries=entry_dates_with_entries,
         profile_sections=profile_sections, unselected_summaries=unselected_summaries,
-        keywords=kws,
+        keywords=kws, followup=followup,
     )
     try:
         reply = llm.ask_glm(prompt)
@@ -1673,7 +1787,7 @@ def _export_data():
             goals = [db.goal_to_dict(r) for r in cur.fetchall()]
             cur.execute("SELECT date, mood, updated_at FROM daily_moods ORDER BY date DESC")
             moods = [db.mood_to_dict(r) for r in cur.fetchall()]
-            cur.execute("SELECT id,raw,mode,date,created_at FROM jobs WHERE status IN ('queued','running','failed')")
+            cur.execute("SELECT id,raw,mode,date,created_at FROM jobs WHERE status IN ('queued','running','failed') AND target_entry_id IS NULL")
             unfinished = [dict(r) for r in cur.fetchall()]
             rows = _entries_with_events(conn, limit=None)  # 备份必须全量,不截断
         return {
@@ -1720,7 +1834,7 @@ def _import_event(cur, ev, fallback_date, entry_id):
 
 
 @app.post("/api/import", dependencies=[Depends(auth.require_login)])
-async def import_backup(request: Request):
+async def import_backup(request: Request, tasks: BackgroundTasks):
     try:
         d = await request.json()
     except Exception:
@@ -1827,11 +1941,12 @@ async def import_backup(request: Request):
                                 (item["section"], item["text"]))
                     if not cur.fetchone():
                         cur.execute(
-                            "INSERT INTO archive(section,text,source_entries,confidence,last_verified,status)"
-                            " VALUES(%s,%s,%s,%s,%s,%s)",
+                            "INSERT INTO archive(section,text,source_entries,confidence,last_verified,status,review_needed)"
+                            " VALUES(%s,%s,%s,%s,%s,%s,%s)",
                             (item["section"], item["text"],
                              list(dict.fromkeys(entry_map[s] for s in (item.get("sources") or []) if s in entry_map and s is not None)), item.get("confidence"),
-                             item.get("lastVerified") or "", item.get("status") or "active"))
+                             item.get("lastVerified") or "", item.get("status") or "active",
+                             bool(item.get("reviewNeeded"))))
             else:
                 old_sections = prof.get("sections") or prof  # 兼容原型格式 {节名: [..]}
                 for sec, items in old_sections.items():
@@ -1902,6 +2017,8 @@ async def import_backup(request: Request):
                 )
                 if cur.fetchone():
                     n_moods += 1
+    if (n_entries or prof.get("items")) and db.vector_ok() and config.ZHIPU_API_KEY:
+        tasks.add_task(_backfill_embeddings, 60)
     return {"entries": n_entries, "pending": n_pending, "todos": n_todos, "moods": n_moods}
 
 

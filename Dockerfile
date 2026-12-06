@@ -6,4 +6,4 @@ COPY app ./app
 COPY static ./static
 ENV PORT=8300
 EXPOSE 8300
-CMD ["sh", "-c", "uvicorn app.main:app --host 0.0.0.0 --port ${PORT}"]
+CMD ["sh", "-c", "uvicorn app.main:app --host 0.0.0.0 --port ${PORT} --proxy-headers --forwarded-allow-ips='*'"]

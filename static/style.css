@@ -458,3 +458,6 @@ textarea:focus, input:focus, select:focus { outline: none; box-shadow: 0 0 0 3px
 .ask-advice-card .ask-advice-title { font-weight: 600; margin-bottom: 4px; }
 .ask-advice-card .ask-advice-basis { font-size: 12.5px; color: var(--muted); margin-bottom: 4px; }
 .ask-advice-card .ask-advice-steps { line-height: 1.65; white-space: pre-wrap; }
+.ask-followup-bar { justify-content: space-between; align-items: center; padding: 6px 10px; margin: 6px 0; background: var(--accent-soft); border-radius: 8px; }
+.ask-followup-bar .hint { color: var(--fg); margin: 0; }
+.load-more-wrap { text-align: center; margin: 12px 0; }

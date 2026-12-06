@@ -12,7 +12,7 @@
 <link rel="apple-touch-icon" href="/icon192.png">
 <link rel="icon" type="image/png" href="/icon192.png">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Serif+SC:wght@600;700&family=Noto+Sans+SC:wght@400;500;600&display=swap">
-<link rel="stylesheet" href="/style.css?v=25">
+<link rel="stylesheet" href="/style.css?v=26">
 </head>
 <body>
 
@@ -146,6 +146,10 @@
         <button type="button" class="btn ghost small" data-ask-chip="结合我最近的记录和个人档案，下一步有什么具体建议？">下一步建议</button>
         <button type="button" class="btn ghost small" data-ask-chip="这段时间哪些天情绪不好或烦躁，当时写了什么？">查情绪与记录</button>
       </div>
+      <div class="row ask-followup-bar" id="askFollowupBar" hidden>
+        <span class="hint" id="askFollowupLabel">正在接着上一轮追问</span>
+        <button type="button" class="btn ghost small" id="btnAskFollowupCancel">取消追问</button>
+      </div>
       <textarea id="askQuestion" rows="2" placeholder="问过去发生的事，或直接问「这种情况我该怎么办 / 有什么建议」…"></textarea>
       <div class="row" style="margin-top:8px;justify-content:space-between">
         <div class="row">
@@ -207,6 +211,6 @@
 </nav>
 <div class="toast" id="toast"></div>
 
-<script src="/app.js?v=32"></script>
+<script src="/app.js?v=33"></script>
 </body>
 </html>

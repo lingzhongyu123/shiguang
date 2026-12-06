@@ -421,7 +421,8 @@ ASK_SYSTEM_PROMPT = """你是用户的私人中文日志顾问与检索助手。
 
 def build_ask_prompt(question, examined_entries, date_range, total_in_range,
                      mood_rows=None, entry_dates_with_entries=None,
-                     profile_sections=None, unselected_summaries=None, keywords=None):
+                     profile_sections=None, unselected_summaries=None, keywords=None,
+                     followup=None):
     since, until = date_range
     scope = "%s 至 %s" % (since or "最早", until or "最新")
     mood_rows = mood_rows or []
@@ -465,6 +466,12 @@ def build_ask_prompt(question, examined_entries, date_range, total_in_range,
         lines += ["", "# 同范围内其余未展开全文的日志主题索引（仅供参考）"]
         for u in unselected_summaries[:60]:
             lines.append("- [%s][日志 #%d] %s" % (u.get("date") or "", u["id"], u.get("summary") or u.get("title") or ""))
+    if followup and (followup.get("question") or followup.get("answer")):
+        lines += ["", "# 上一轮问答上下文（仅用于理解本次追问的指代与衔接，不是新的历史事实依据）"]
+        if followup.get("question"):
+            lines.append("上一轮问题：%s" % str(followup["question"])[:300])
+        if followup.get("answer"):
+            lines.append("上一轮回答摘要：%s" % str(followup["answer"])[:1200])
     lines += [
         "",
         "---",

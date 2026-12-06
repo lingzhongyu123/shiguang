@@ -12,11 +12,13 @@ var MOOD_EMOJI = { "低落": "😞", "烦躁": "😣", "平静": "😐", "愉快
 var state = {
   entries: [], pending: [], events: [],
   profile: { sections: {}, updated: "" },
-  moods: {}, calMonth: "", calEntryCounts: {}, selectedDate: ""
+  moods: {}, calMonth: "", calEntryCounts: {}, selectedDate: "",
+  entriesPageSize: 60, entriesLoadedCount: 0, hasMoreEntries: false
 };
 var DEFAULT_HINT = "通常约 30–60 秒。原文保存后可以离开，稍后回来查看。";
 var _profileDirty = false;
 var _editingEntry = null;
+var _pinnedEntryIds = {};
 
 /* ---- 基础 ---- */
 function $(id) { return document.getElementById(id); }
@@ -167,6 +169,7 @@ $("pwd").addEventListener("keydown", function (e) {
   if (e.key === "Enter") $("btnLogin").click();
 });
 $("btnLogout").onclick = function () {
+  clearLastAsk();
   api("POST", "/api/logout").then(function () { location.reload(); });
 };
 
@@ -271,11 +274,56 @@ $("btnRevisitNext").onclick = function () { loadRevisit(true); };
 /* ---- 刷新 ---- */
 function refreshAll() {
   refreshJobs();
-  api("GET", "/api/entries").then(function (es) { state.entries = es; renderLog(); renderCalendar(); }).catch(function () {});
+  var pageSize = state.entriesPageSize || 60;
+  var reqLimit = Math.min(500, Math.max(pageSize, state.entriesLoadedCount || pageSize));
+  api("GET", "/api/entries?limit=" + reqLimit + "&offset=0").then(function (es) {
+    state.entries = es || [];
+    state.entriesLoadedCount = state.entries.length;
+    state.hasMoreEntries = state.entries.length >= reqLimit;
+    var present = {};
+    state.entries.forEach(function (e) { present[e.id] = true; });
+    var missingPinned = Object.keys(_pinnedEntryIds).filter(function (id) { return !present[id]; });
+    renderLog();
+    renderCalendar();
+    missingPinned.forEach(function (id) {
+      api("GET", "/api/entries/" + encodeURIComponent(id)).then(function (entry) {
+        if (!state.entries.some(function (e) { return e.id === entry.id; })) {
+          state.entries.push(entry);
+          renderLog();
+        }
+      }).catch(function () { delete _pinnedEntryIds[id]; });
+    });
+  }).catch(function () {});
   api("GET", "/api/pending").then(function (ps) { state.pending = ps; renderPending(); }).catch(function () {});
   api("GET", "/api/profile").then(function (p) { state.profile = p; renderProfile(); }).catch(function () {});
   api("GET", "/api/events").then(function (es) { state.events = es; renderEvents(); }).catch(function () {});
   loadCalendar(state.calMonth || todayKey().slice(0, 7));
+}
+
+function loadMoreEntries() {
+  var btn = $("btnLoadMoreEntries");
+  if (btn && btn.disabled) return;
+  if (btn) { btn.disabled = true; btn.textContent = "加载中…"; }
+  var pageSize = state.entriesPageSize || 60;
+  var offset = state.entriesLoadedCount || 0;
+  return api("GET", "/api/entries?limit=" + pageSize + "&offset=" + offset).then(function (more) {
+    var list = Array.isArray(more) ? more : [];
+    var byId = {};
+    state.entries.forEach(function (e) { byId[e.id] = true; });
+    list.forEach(function (e) {
+      if (!byId[e.id]) {
+        state.entries.push(e);
+        byId[e.id] = true;
+      }
+    });
+    state.entriesLoadedCount = offset + list.length;
+    state.hasMoreEntries = list.length >= pageSize;
+    renderLog();
+    renderCalendar();
+  }).catch(function (e) {
+    if (btn) { btn.disabled = false; btn.textContent = "加载更早日志"; }
+    toast(e.message || "加载更早日志失败");
+  });
 }
 
 /* ---- 页签 ---- */
@@ -648,7 +696,12 @@ function renderLog() {
         '<span class="spin2"></span><div><b>正在整理刚才提交的日志</b>' +
         '<div class="hint" id="pendStage">排队/处理中…</div></div></div>' + h;
   }
+  if (!state.selectedDate && state.hasMoreEntries) {
+    h += '<div class="load-more-wrap"><button type="button" class="btn ghost" id="btnLoadMoreEntries">加载更早日志</button></div>';
+  }
   box.innerHTML = h;
+  var moreBtn = $("btnLoadMoreEntries");
+  if (moreBtn) moreBtn.onclick = function () { loadMoreEntries(); };
 
   box.querySelectorAll(".dhead").forEach(function (b) {
     b.onclick = function () {
@@ -735,7 +788,9 @@ function renderLog() {
   box.querySelectorAll("[data-del]").forEach(function (b) {
     b.onclick = function () {
       if (!confirm("删除这条日志?已确认的记忆和待办会保留。")) return;
-      api("DELETE", "/api/entries/" + b.dataset.del).then(function () {
+      var delId = b.dataset.del;
+      api("DELETE", "/api/entries/" + delId).then(function () {
+        delete _pinnedEntryIds[delId];
         refreshAll();
         toast("已删除");
       }).catch(function (err) { toast(err.message); });
@@ -963,6 +1018,7 @@ function newSubmissionId() {
 function openEntryById(eid) {
   if (_editingEntry !== null) { toast("请先保存或取消正在编辑的正文"); return; }
   api("GET", "/api/entries/" + encodeURIComponent(eid)).then(function (entry) {
+    _pinnedEntryIds[entry.id] = true;
     if (!state.entries.some(function (e) { return e.id === entry.id; })) state.entries.push(entry);
     var entryDate = (entry.date || "").slice(0, 10);
     if (state.selectedDate && state.selectedDate !== entryDate) {
@@ -1009,6 +1065,7 @@ function pollReprocess(jid, eid) {
         toast("已按修订正文重新分析");
       } else {
         renderLog();
+        refreshJobs();
         toast(job.error || "重新分析失败");
       }
     }).catch(function (e) {
@@ -1056,6 +1113,12 @@ function refreshJobs() {
             var saved = JSON.parse(localStorage.getItem("sg_job") || "null");
             if (saved && saved.id === jid) localStorage.removeItem("sg_job");
           } catch (e) {}
+          Object.keys(_reprocessing).forEach(function (eid) {
+            if (_reprocessing[eid] === jid) {
+              delete _reprocessing[eid];
+              renderLog();
+            }
+          });
           toast("未完成记录已删除");
           refreshJobs();
         }).catch(function (e) { toast(e.message); b.disabled = false; refreshJobs(); });
@@ -1077,6 +1140,20 @@ function refreshJobs() {
         var request = b.dataset.status === 'failed' ? api('POST', '/api/jobs/' + jobId + '/retry') : Promise.resolve({jobId: jobId});
         request.then(function (r) {
           var retried = jobs.filter(function (j) { return j.id === jobId; })[0];
+          if (retried && retried.target_entry_id !== null && retried.target_entry_id !== undefined) {
+            var teid = retried.target_entry_id;
+            _reprocessing[teid] = r.jobId;
+            _openEntries[teid] = true;
+            var matched = state.entries.filter(function (x) { return x.id === teid; })[0];
+            if (matched) {
+              _openDates = _openDates || {};
+              _openDates[(matched.date || "").slice(0, 10) || "未注明日期"] = true;
+            }
+            renderLog();
+            switchPane('log');
+            pollReprocess(r.jobId, teid);
+            return;
+          }
           if (retried && $('inRaw').value === retried.raw) { $('inRaw').value = ''; saveDraft(); }
           _pendingNew = {t0: Date.now()}; renderLog(); switchPane('log'); pollJob(r.jobId, null);
         }).catch(function (e) { toast(e.message); }).finally(function () { b.disabled = false; refreshJobs(); });
@@ -1498,16 +1575,42 @@ function renderAskResult(res) {
       }).join("") + "</div></div>";
   }
 
-  h += '<div class="row" style="margin-top:10px"><button type="button" class="btn ghost small" id="btnAskCopy">复制回答与建议</button></div>';
+  h += '<div class="row" style="margin-top:10px">' +
+    '<button type="button" class="btn ghost small" id="btnAskFollowup">接着追问</button>' +
+    '<button type="button" class="btn ghost small" id="btnAskCopy">复制回答与建议</button>' +
+    '<button type="button" class="btn ghost small" id="btnAskClear">清空回答</button></div>';
 
   box.innerHTML = h;
   bindSourceLinks(box);
+  var fuBtn = $("btnAskFollowup");
+  if (fuBtn) {
+    fuBtn.onclick = function () {
+      var prevQ = (_lastAsk && _lastAsk.question) || ($("askQuestion").value || "").trim();
+      setAskFollowup({
+        question: prevQ,
+        answer: res.answer || "",
+        sourceIds: (res.sources || []).map(function (s) { return s.id; })
+      });
+      $("askQuestion").value = "";
+      $("askQuestion").focus();
+    };
+  }
   var copyBtn = $("btnAskCopy");
   if (copyBtn) {
     copyBtn.onclick = function () {
       var txt = askCopyText(res);
       if (!txt) return;
       copyText(txt).then(function (ok) { toast(ok ? "回答已复制" : "复制失败，请长按手动复制"); });
+    };
+  }
+  var clearBtn = $("btnAskClear");
+  if (clearBtn) {
+    clearBtn.onclick = function () {
+      box.hidden = true;
+      box.innerHTML = "";
+      _lastAsk = null;
+      setAskFollowup(null);
+      clearLastAsk();
     };
   }
   box.querySelectorAll("[data-mood-date]").forEach(function (b) {
@@ -1522,9 +1625,58 @@ function renderAskResult(res) {
   });
 }
 
+var _lastAsk = null;
+var _askFollowup = null;
+
+function saveLastAsk(payload) {
+  if (typeof sessionStorage === "undefined") return;
+  try { sessionStorage.setItem("sg_ask_last", JSON.stringify(payload)); } catch (e) {}
+}
+
+function clearLastAsk() {
+  if (typeof sessionStorage === "undefined") return;
+  try { sessionStorage.removeItem("sg_ask_last"); } catch (e) {}
+}
+
+function setAskFollowup(fu) {
+  _askFollowup = fu || null;
+  var bar = $("askFollowupBar");
+  if (bar) bar.hidden = !_askFollowup;
+  var lbl = $("askFollowupLabel");
+  if (lbl) {
+    if (_askFollowup && _askFollowup.question) {
+      var preview = _askFollowup.question.length > 24 ? (_askFollowup.question.slice(0, 24) + "…") : _askFollowup.question;
+      lbl.textContent = "正在接着追问：「" + preview + "」";
+    } else {
+      lbl.textContent = "正在接着上一轮追问";
+    }
+  }
+}
+
+function restoreLastAsk() {
+  if (typeof sessionStorage === "undefined") return;
+  try {
+    var saved = JSON.parse(sessionStorage.getItem("sg_ask_last") || "null");
+    if (!saved || !saved.result) return;
+    _lastAsk = saved;
+    if (saved.question) $("askQuestion").value = saved.question;
+    if (saved.range) $("askRange").value = saved.range;
+    if (saved.start) $("askStart").value = saved.start;
+    if (saved.end) $("askEnd").value = saved.end;
+    $("askCustomDates").hidden = ($("askRange").value !== "custom");
+    renderAskResult(saved.result);
+    var card = $("askCard");
+    if (card) card.open = true;
+  } catch (e) {}
+}
+
 $("askRange").addEventListener("change", function () {
   $("askCustomDates").hidden = ($("askRange").value !== "custom");
 });
+
+$("btnAskFollowupCancel").onclick = function () {
+  setAskFollowup(null);
+};
 
 document.querySelectorAll("[data-ask-chip]").forEach(function (b) {
   b.onclick = function () {
@@ -1558,8 +1710,19 @@ $("btnAsk").onclick = function () {
     $("askStatus").textContent = "正在检索与思考中…(" + sec + "s)";
   }, 1000);
   _askCtrl = typeof AbortController !== "undefined" ? new AbortController() : null;
-  api("POST", "/api/ask", { question: q, start: rng.start, end: rng.end }, _askCtrl ? _askCtrl.signal : undefined).then(function (res) {
+  var reqBody = { question: q, start: rng.start, end: rng.end };
+  if (_askFollowup) reqBody.followup = _askFollowup;
+  api("POST", "/api/ask", reqBody, _askCtrl ? _askCtrl.signal : undefined).then(function (res) {
     $("askStatus").textContent = "";
+    _lastAsk = {
+      question: q,
+      range: $("askRange").value,
+      start: $("askStart").value,
+      end: $("askEnd").value,
+      result: res
+    };
+    saveLastAsk(_lastAsk);
+    setAskFollowup(null);
     renderAskResult(res);
   }).catch(function (e) {
     $("askStatus").textContent = "";
@@ -1651,3 +1814,4 @@ $("btnAsk").onclick = function () {
 })();
 
 renderCalendar();
+restoreLastAsk();
