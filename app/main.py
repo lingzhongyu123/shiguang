@@ -1475,6 +1475,115 @@ def get_calendar(month: str = ""):
     return {"month": target, "entryDates": sorted(entry_counts.keys()), "entryCounts": entry_counts, "moods": moods}
 
 
+# ---------- abstinence (戒色天数记录，默认不主动发给 AI) ----------
+
+class AbstinenceStartBody(BaseModel):
+    startDate: str = ""
+
+
+class AbstinenceResetBody(BaseModel):
+    date: str = ""
+    note: str = ""
+
+
+def _days_between(start_str, end_str):
+    try:
+        d1 = datetime.strptime(str(start_str)[:10], "%Y-%m-%d").date()
+        d2 = datetime.strptime(str(end_str)[:10], "%Y-%m-%d").date()
+        return max(0, (d2 - d1).days)
+    except ValueError:
+        return 0
+
+
+def _abstinence_summary(conn):
+    today = dates.today()
+    with conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cur:
+        cur.execute("SELECT * FROM abstinences ORDER BY active DESC, end_date DESC, id DESC")
+        rows = [db.abstinence_to_dict(r) for r in cur.fetchall()]
+    active_row = next((r for r in rows if r["active"]), None)
+    history = [r for r in rows if not r["active"]]
+    current_days = _days_between(active_row["startDate"], today) if active_row else 0
+    if active_row:
+        active_row = {**active_row, "days": current_days}
+    best_days = max([current_days] + [h["days"] for h in history]) if (active_row or history) else 0
+    return {
+        "active": active_row,
+        "currentDays": current_days,
+        "bestDays": best_days,
+        "totalRelapses": len(history),
+        "history": history,
+        "today": today,
+    }
+
+
+@app.get("/api/abstinence", dependencies=[Depends(auth.require_login)])
+def get_abstinence():
+    with db.db() as conn:
+        return _abstinence_summary(conn)
+
+
+@app.put("/api/abstinence/start", dependencies=[Depends(auth.require_login)])
+def set_abstinence_start(body: AbstinenceStartBody):
+    today = dates.today()
+    raw_date = (body.startDate or "").strip()
+    start_date = dates.valid_date(raw_date) if raw_date else today
+    if not start_date:
+        raise HTTPException(status_code=400, detail="起始日期须为 YYYY-MM-DD")
+    if start_date > today:
+        raise HTTPException(status_code=400, detail="起始日期不能晚于今天")
+    with db.db() as conn:
+        with conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cur:
+            cur.execute("SELECT id FROM abstinences WHERE active=1 ORDER BY id DESC LIMIT 1")
+            existing = cur.fetchone()
+            if existing:
+                cur.execute("UPDATE abstinences SET start_date=%s WHERE id=%s", (start_date, existing["id"]))
+            else:
+                cur.execute(
+                    "INSERT INTO abstinences(start_date, end_date, days, note, active) VALUES(%s, '', 0, '', 1)",
+                    (start_date,),
+                )
+        return _abstinence_summary(conn)
+
+
+@app.post("/api/abstinence/reset", dependencies=[Depends(auth.require_login)])
+def reset_abstinence(body: AbstinenceResetBody):
+    today = dates.today()
+    raw_date = (body.date or "").strip()
+    reset_date = dates.valid_date(raw_date) if raw_date else today
+    if not reset_date:
+        raise HTTPException(status_code=400, detail="日期须为 YYYY-MM-DD")
+    if reset_date > today:
+        raise HTTPException(status_code=400, detail="日期不能晚于今天")
+    note = (body.note or "").strip()[:300]
+    with db.db() as conn:
+        with conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cur:
+            cur.execute("SELECT id, start_date FROM abstinences WHERE active=1 ORDER BY id DESC LIMIT 1")
+            existing = cur.fetchone()
+            if existing:
+                if reset_date < existing["start_date"]:
+                    raise HTTPException(status_code=400, detail="重新计时日期不能早于本轮起始日期")
+                elapsed = _days_between(existing["start_date"], reset_date)
+                cur.execute(
+                    "UPDATE abstinences SET active=0, end_date=%s, days=%s, note=%s WHERE id=%s",
+                    (reset_date, elapsed, note, existing["id"]),
+                )
+            cur.execute(
+                "INSERT INTO abstinences(start_date, end_date, days, note, active) VALUES(%s, '', 0, '', 1)",
+                (reset_date,),
+            )
+        return _abstinence_summary(conn)
+
+
+@app.delete("/api/abstinence/{aid}", dependencies=[Depends(auth.require_login)])
+def delete_abstinence(aid: int):
+    with db.db() as conn:
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM abstinences WHERE id=%s", (aid,))
+            if cur.rowcount == 0:
+                raise HTTPException(status_code=404, detail="记录不存在")
+        return _abstinence_summary(conn)
+
+
 # ---------- ask my journals ----------
 
 class AskBody(BaseModel):
@@ -1793,6 +1902,8 @@ def _export_data():
             goals = [db.goal_to_dict(r) for r in cur.fetchall()]
             cur.execute("SELECT date, mood, updated_at FROM daily_moods ORDER BY date DESC")
             moods = [db.mood_to_dict(r) for r in cur.fetchall()]
+            cur.execute("SELECT * FROM abstinences ORDER BY id")
+            abstinence = [db.abstinence_to_dict(r) for r in cur.fetchall()]
             cur.execute("SELECT id,raw,mode,date,created_at FROM jobs WHERE status IN ('queued','running','failed') AND target_entry_id IS NULL")
             unfinished = [dict(r) for r in cur.fetchall()]
             rows = _entries_with_events(conn, limit=None)  # 备份必须全量,不截断
@@ -1801,6 +1912,7 @@ def _export_data():
             "profile": db.archive_sections(conn),
             "pending": pending, "todos": todos, "events": events, "goals": goals,
             "moods": moods,
+            "abstinence": abstinence,
             "rows": rows,
             "unfinishedJobs": unfinished,
         }
@@ -1847,7 +1959,7 @@ async def import_backup(request: Request, tasks: BackgroundTasks):
         raise HTTPException(status_code=400, detail="JSON 解析失败")
     if not isinstance(d, dict) or "entries" not in d or "profile" not in d:
         raise HTTPException(status_code=400, detail="不是有效的拾光备份格式")
-    n_entries = n_pending = n_todos = n_moods = 0
+    n_entries = n_pending = n_todos = n_moods = n_abst = 0
     entry_map = {}
     entry_dates = {}
     pending_ref_remaps = []
@@ -2024,9 +2136,38 @@ async def import_backup(request: Request, tasks: BackgroundTasks):
                 )
                 if cur.fetchone():
                     n_moods += 1
+            for a in d.get("abstinence", []):
+                if not isinstance(a, dict):
+                    continue
+                s_date = dates.valid_date(str(a.get("startDate") or "").strip())
+                if not s_date:
+                    continue
+                is_active = 1 if a.get("active") else 0
+                e_date = "" if is_active else (dates.valid_date(str(a.get("endDate") or "").strip()) or s_date)
+                note = str(a.get("note") or "").strip()[:300]
+                try:
+                    days_val = max(0, int(a.get("days") or 0)) if not is_active else 0
+                except (TypeError, ValueError):
+                    days_val = 0
+                if is_active:
+                    cur.execute("SELECT 1 FROM abstinences WHERE active=1 LIMIT 1")
+                    if cur.fetchone():
+                        continue
+                else:
+                    cur.execute(
+                        "SELECT 1 FROM abstinences WHERE active=0 AND start_date=%s AND end_date=%s AND note=%s LIMIT 1",
+                        (s_date, e_date, note),
+                    )
+                    if cur.fetchone():
+                        continue
+                cur.execute(
+                    "INSERT INTO abstinences(start_date, end_date, days, note, active) VALUES(%s, %s, %s, %s, %s)",
+                    (s_date, e_date, days_val, note, is_active),
+                )
+                n_abst += 1
     if (n_entries or prof.get("items")) and db.vector_ok() and config.ZHIPU_API_KEY:
         tasks.add_task(_backfill_embeddings, 60)
-    return {"entries": n_entries, "pending": n_pending, "todos": n_todos, "moods": n_moods}
+    return {"entries": n_entries, "pending": n_pending, "todos": n_todos, "moods": n_moods, "abstinence": n_abst}
 
 
 app.mount("/", StaticFiles(directory=STATIC, html=True), name="static")

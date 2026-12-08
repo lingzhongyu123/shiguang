@@ -105,6 +105,15 @@ CREATE TABLE IF NOT EXISTS worker_leases (
   last_seen TEXT DEFAULT (to_char(now() AT TIME ZONE 'Asia/Shanghai', 'YYYY-MM-DD HH24:MI:SS')),
   stopped INTEGER DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS abstinences (
+  id INTEGER GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  start_date TEXT NOT NULL,
+  end_date TEXT DEFAULT '',
+  days INTEGER NOT NULL DEFAULT 0,
+  note TEXT DEFAULT '',
+  active INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT DEFAULT (to_char(now() AT TIME ZONE 'Asia/Shanghai', 'YYYY-MM-DD HH24:MI:SS'))
+);
 """
 
 VECTOR_SCHEMA = """
@@ -242,6 +251,20 @@ def mood_to_dict(row):
     if isinstance(row, psycopg2.extras.DictRow):
         row = dict(row)
     return {"date": row["date"], "mood": row["mood"], "updatedAt": row.get("updated_at") or ""}
+
+
+def abstinence_to_dict(row):
+    if isinstance(row, psycopg2.extras.DictRow):
+        row = dict(row)
+    return {
+        "id": row["id"],
+        "startDate": row["start_date"],
+        "endDate": row.get("end_date") or "",
+        "days": int(row.get("days") or 0),
+        "note": row.get("note") or "",
+        "active": bool(row.get("active")),
+        "createdAt": row.get("created_at") or "",
+    }
 
 
 def pending_to_dict(row):

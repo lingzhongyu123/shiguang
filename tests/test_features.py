@@ -293,6 +293,15 @@ def _make_sqlite_db():
       last_seen TEXT DEFAULT (strftime('%Y-%m-%d %H:%M:%S', 'now', '+8 hours')),
       stopped INTEGER DEFAULT 0
     );
+    CREATE TABLE abstinences (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      start_date TEXT NOT NULL,
+      end_date TEXT DEFAULT '',
+      days INTEGER NOT NULL DEFAULT 0,
+      note TEXT DEFAULT '',
+      active INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT DEFAULT (strftime('%Y-%m-%d %H:%M:%S', 'now', '+8 hours'))
+    );
     """)
     return conn
 
@@ -428,6 +437,9 @@ class EndpointFeatureTests(unittest.TestCase):
         self.assertEqual(self.anon_client.put("/api/moods/2026-12-01", json={"mood": "平静"}).status_code, 401)
         self.assertEqual(self.anon_client.delete("/api/moods/2026-12-01").status_code, 401)
         self.assertEqual(self.anon_client.get("/api/calendar?month=2026-12").status_code, 401)
+        self.assertEqual(self.anon_client.get("/api/abstinence").status_code, 401)
+        self.assertEqual(self.anon_client.put("/api/abstinence/start", json={"startDate": "2026-12-01"}).status_code, 401)
+        self.assertEqual(self.anon_client.post("/api/abstinence/reset", json={"note": "x"}).status_code, 401)
 
     def test_search_across_all_history_raw_and_polished_literal_and_pagination(self):
         # Insert 510 entries (>500 recent limit) so entry #1 is beyond /api/entries limit
@@ -1376,6 +1388,73 @@ class EndpointFeatureTests(unittest.TestCase):
         self.assertEqual(self.client.post("/api/import", json=backup).status_code, 200)
         second = self.client.get("/api/export/json").json()
         verify_restore_equivalence(backup, first, second)
+
+    def test_abstinence_streak_lifecycle_privacy_and_backup_restore(self):
+        from datetime import date, timedelta
+        from tools.restore_check import verify_restore_equivalence
+
+        today_str = main.dates.today()
+        today_dt = date.fromisoformat(today_str)
+        ten_days_ago = (today_dt - timedelta(days=10)).isoformat()
+        three_days_ago = (today_dt - timedelta(days=3)).isoformat()
+        tomorrow_str = (today_dt + timedelta(days=1)).isoformat()
+
+        # Initial empty state
+        init = self.client.get("/api/abstinence").json()
+        self.assertIsNone(init["active"])
+        self.assertEqual(init["currentDays"], 0)
+        self.assertEqual(init["bestDays"], 0)
+
+        # Reject future start date
+        self.assertEqual(self.client.put("/api/abstinence/start", json={"startDate": tomorrow_str}).status_code, 400)
+
+        # Backdate start to 10 days ago
+        started = self.client.put("/api/abstinence/start", json={"startDate": ten_days_ago}).json()
+        self.assertEqual(started["currentDays"], 10)
+        self.assertEqual(started["bestDays"], 10)
+        self.assertEqual(started["active"]["startDate"], ten_days_ago)
+
+        # Reset 3 days ago with trigger note -> archives 7-day round, starts new round from 3 days ago (currentDays=3, bestDays=7)
+        reset_res = self.client.post("/api/abstinence/reset", json={"date": three_days_ago, "note": "熬夜刷手机太晚"}).json()
+        self.assertEqual(reset_res["currentDays"], 3)
+        self.assertEqual(reset_res["bestDays"], 7)
+        self.assertEqual(len(reset_res["history"]), 1)
+        self.assertEqual(reset_res["history"][0]["days"], 7)
+        self.assertEqual(reset_res["history"][0]["note"], "熬夜刷手机太晚")
+
+        # Reject reset date earlier than active start date
+        self.assertEqual(self.client.post("/api/abstinence/reset", json={"date": ten_days_ago}).status_code, 400)
+
+        # Privacy: abstinence data is NOT auto-injected into AI prompt for unrelated daily journal
+        seen_prompts = []
+        with patch.object(llm, "call_glm", side_effect=lambda p, **kw: (seen_prompts.append(p), json.dumps({"polished": "# 散步\n今天去公园散步。"}, ensure_ascii=False))[1]):
+            r_proc = self.client.post("/api/process", json={"raw": "今天去公园散步。", "date": today_str, "mode": ""})
+        self.assertEqual(r_proc.status_code, 200)
+        self.assertNotIn("熬夜刷手机太晚", seen_prompts[0])
+        self.assertNotIn("戒色", seen_prompts[0])
+
+        # Markdown & JSON backup/restore equivalence + idempotency
+        md_txt = self.client.get("/api/export/md").text
+        self.assertIn("## 戒色记录", md_txt)
+        self.assertIn("熬夜刷手机太晚", md_txt)
+        backup = self.client.get("/api/export/json").json()
+        self.assertEqual(len(backup["abstinence"]), 2)
+
+        self.sqlite_conn.execute("DELETE FROM abstinences")
+        self.sqlite_conn.commit()
+        imp1 = self.client.post("/api/import", json=backup).json()
+        self.assertEqual(imp1["abstinence"], 2)
+        first = self.client.get("/api/export/json").json()
+        imp2 = self.client.post("/api/import", json=backup).json()
+        self.assertEqual(imp2["abstinence"], 0)
+        second = self.client.get("/api/export/json").json()
+        verify_restore_equivalence(backup, first, second)
+
+        # Delete history round works cleanly
+        hist_id = self.client.get("/api/abstinence").json()["history"][0]["id"]
+        after_del = self.client.delete(f"/api/abstinence/{hist_id}").json()
+        self.assertEqual(len(after_del["history"]), 0)
+        self.assertEqual(after_del["currentDays"], 3)
 
 
 if __name__ == "__main__":

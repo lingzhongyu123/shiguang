@@ -501,3 +501,26 @@ test('timeline renders desktop prev/next buttons and loadMore shows retry text o
   await c.loadMoreEntries();
   assert.equal(c.state.entries.length,3);
 });
+
+test('abstinence streak card renders count, milestone, discreet toggle, and escapes history notes',()=>{
+  const {context:c,data,element:e}=harness();
+  c.state.abstinence={
+    active:{id:2,startDate:'2026-11-28',days:10,active:true},
+    currentDays:10,bestDays:15,totalRelapses:1,today:'2026-12-08',
+    history:[{id:1,startDate:'2026-11-10',endDate:'2026-11-25',days:15,note:'熬夜 <script>x</script>',active:false}]
+  };
+  c.renderAbstinence();
+  const html=e('streakCard').innerHTML;
+  assert.match(html,/戒色天数/);
+  assert.match(html,/>10<\/span>/);
+  assert.match(html,/已满 7 天/);
+  assert.match(html,/历史最长 15 天/);
+  assert.doesNotMatch(html,/<script>/);
+  assert.match(html,/熬夜 &lt;script&gt;/);
+
+  // Toggle discreet display switches heading to 自律天数 and persists in localStorage
+  e('btnStreakDiscreet').onclick();
+  assert.equal(data.get('sg_streak_discreet'),'1');
+  assert.match(e('streakCard').innerHTML,/自律天数/);
+  assert.doesNotMatch(e('streakCard').innerHTML,/记录破戒/);
+});

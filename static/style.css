@@ -722,3 +722,65 @@ textarea:focus, input:focus, select:focus { outline: none; box-shadow: 0 0 0 3px
   .tl-track { scroll-behavior: auto; }
   .tl-dot, .tl-card, .tl-date { transition: none; }
 }
+
+/* ---- 戒色天数卡片 ---- */
+.streak-card { padding: 15px 16px; }
+#app.with-scenery .card.streak-card {
+  background: var(--scenery-tl-card-active);
+  border-color: rgba(255, 255, 255, .46);
+  backdrop-filter: blur(8px);
+}
+.streak-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.streak-head h2 { font-size: 18px; line-height: 1.3; }
+.streak-main {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin: 10px 0 8px;
+}
+.streak-count-wrap { display: flex; align-items: baseline; gap: 6px; }
+.streak-days {
+  font-family: var(--font-display);
+  font-size: 38px;
+  font-weight: 700;
+  line-height: 1.05;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+.streak-unit { font-size: 15px; color: var(--muted); font-weight: 500; }
+.streak-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  font-size: 12.5px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  margin-bottom: 10px;
+}
+.streak-panel {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--bg);
+  border: 1px dashed var(--line);
+}
+.streak-panel .fld:first-child { margin-top: 0; }
+.streak-history { margin-top: 10px; }
+.streak-hist-item {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 0;
+  border-bottom: 1px dashed var(--line);
+}
+.streak-hist-item:last-child { border-bottom: none; }
+.streak-hist-tx { flex: 1; min-width: 0; font-size: 13px; }
+.streak-hist-note { font-size: 12.5px; color: var(--muted); margin-top: 2px; overflow-wrap: anywhere; }

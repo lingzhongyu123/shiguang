@@ -34,6 +34,17 @@ def to_markdown(data):
     L += ["", "## 每日心情", ""]
     L += (["- %s %s %s" % (m["date"], MOOD_EMOJI.get(m["mood"], ""), m["mood"])
            for m in data.get("moods", [])] or ["(无)"])
+    L += ["", "## 戒色记录", ""]
+    abst_lines = []
+    for a in data.get("abstinence", []):
+        if a.get("active"):
+            abst_lines.append("- [进行中] 始于 %s" % a.get("startDate", ""))
+        else:
+            note_part = (" — " + a["note"]) if a.get("note") else ""
+            abst_lines.append("- %s 至 %s（%d 天）%s" % (
+                a.get("startDate", ""), a.get("endDate", ""), int(a.get("days") or 0), note_part
+            ))
+    L += (abst_lines or ["(无)"])
     L += ["", "## 日志全文", ""]
     for e in rows:
         L.append("### " + e["date"] + (" " + e["mode"] if e["mode"] else ""))
@@ -71,6 +82,7 @@ def to_json(data):
         "goals": data.get("goals", []),
         "events": data.get("events", []),
         "moods": data.get("moods", []),
+        "abstinence": data.get("abstinence", []),
         "entries": data["rows"],
         "unfinishedJobs": data.get("unfinishedJobs", []),
     }, ensure_ascii=False, indent=2)

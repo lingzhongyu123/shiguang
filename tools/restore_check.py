@@ -12,7 +12,7 @@ def _entry_sig(entry):
 
 
 def verify_restore_equivalence(backup, first, second):
-    for key in ('entries', 'pending', 'todos', 'events', 'goals', 'moods', 'unfinishedJobs'):
+    for key in ('entries', 'pending', 'todos', 'events', 'goals', 'moods', 'abstinence', 'unfinishedJobs'):
         assert len(first.get(key, [])) == len(second.get(key, [])), 'Repeated import changed count: ' + key
     expected = {_entry_sig(e) for e in backup['entries']}
     actual = {_entry_sig(e) for e in first['entries']}
@@ -43,6 +43,12 @@ def verify_restore_equivalence(backup, first, second):
     expected_moods = {(m.get('date', ''), m.get('mood', '')) for m in backup.get('moods', [])}
     actual_moods = {(m.get('date', ''), m.get('mood', '')) for m in first.get('moods', [])}
     assert expected_moods == actual_moods, 'Moods mismatch'
+
+    expected_abst = {(a.get('startDate', ''), a.get('endDate', ''), int(a.get('days') or 0), a.get('note', ''), bool(a.get('active')))
+                     for a in backup.get('abstinence', [])}
+    actual_abst = {(a.get('startDate', ''), a.get('endDate', ''), int(a.get('days') or 0), a.get('note', ''), bool(a.get('active')))
+                   for a in first.get('abstinence', [])}
+    assert expected_abst == actual_abst, 'Abstinence mismatch'
 
     if backup.get('formatVersion', 1) >= 2:
         expected_pending = {(p['text'], p.get('status', 'pending')) for p in backup.get('pending', [])}

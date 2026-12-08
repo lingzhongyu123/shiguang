@@ -13,8 +13,12 @@ var state = {
   entries: [], pending: [], events: [],
   profile: { sections: {}, updated: "" },
   moods: {}, calMonth: "", calEntryCounts: {}, selectedDate: "",
+  abstinence: { active: null, currentDays: 0, bestDays: 0, totalRelapses: 0, history: [] },
   entriesPageSize: 60, entriesLoadedCount: 0, hasMoreEntries: false
 };
+var _streakPanel = ""; // "" | "start" | "reset"
+var _streakDiscreet = false;
+try { _streakDiscreet = localStorage.getItem("sg_streak_discreet") === "1"; } catch (e) {}
 var DEFAULT_HINT = "通常约 30–60 秒。原文保存后可以离开，稍后回来查看。";
 var _profileDirty = false;
 var _editingEntry = null;
@@ -336,6 +340,9 @@ function refreshAll() {
       renderLog();
       renderCalendar();
     }
+  }).catch(function () {});
+  api("GET", "/api/abstinence").then(function (a) {
+    if (a) { state.abstinence = a; renderAbstinence(); }
   }).catch(function () {});
   loadCalendar(state.calMonth || todayKey().slice(0, 7));
 }
@@ -1316,6 +1323,7 @@ $("fileImport").onchange = function (e) {
         refreshAll();
         var msg = "已导入 " + r2.d.entries + " 条日志、" + r2.d.pending + " 条记忆、" + r2.d.todos + " 条待办";
         if (r2.d.moods) msg += "、" + r2.d.moods + " 条心情";
+        if (r2.d.abstinence) msg += "、" + r2.d.abstinence + " 条戒色记录";
         toast(msg);
       })
       .catch(function (err) { toast(err.message); });
@@ -2124,5 +2132,181 @@ $("btnAsk").onclick = function () {
   };
 })();
 
+/* ---- 戒色天数记录（隐私独立，不主动发给 AI） ---- */
+function abstinenceMilestone(days) {
+  var d = +days || 0;
+  var marks = [365, 180, 90, 60, 30, 14, 7, 3];
+  for (var i = 0; i < marks.length; i++) {
+    if (d >= marks[i]) return "已满 " + marks[i] + " 天";
+  }
+  return d >= 1 ? "稳步推进中" : "";
+}
+
+function renderAbstinence() {
+  var box = $("streakCard");
+  if (!box) return;
+  var data = state.abstinence || { active: null, currentDays: 0, bestDays: 0, totalRelapses: 0, history: [] };
+  var active = data.active;
+  var curDays = +data.currentDays || 0;
+  var bestDays = +data.bestDays || 0;
+  var hist = Array.isArray(data.history) ? data.history : [];
+  var title = _streakDiscreet ? "自律天数" : "戒色天数";
+  var resetLabel = _streakDiscreet ? "重新计时" : "记录破戒 / 重新计时";
+  var today = data.today || todayKey();
+
+  var h = '<div class="streak-head">' +
+    '<h2>' + esc(title) + '</h2>' +
+    '<button type="button" class="btn ghost small" id="btnStreakDiscreet">' + (_streakDiscreet ? "显示原名" : "低调显示") + '</button>' +
+    '</div>';
+
+  if (!active) {
+    h += '<p class="hint" style="margin:8px 0 10px">开始记录连续天数，支持随时补设起始日期。记录仅你可见，不会自动发给 AI。</p>' +
+      '<div class="row">' +
+        '<button type="button" class="btn small" id="btnStreakStartNow">从今天开始</button>' +
+        '<button type="button" class="btn ghost small" id="btnStreakEditToggle">补设起始日</button>' +
+      '</div>';
+    if (_streakPanel === "start") {
+      h += '<div class="streak-panel">' +
+        '<label class="fld" for="streakStartInput">选择已开始的日期</label>' +
+        '<input type="date" id="streakStartInput" value="' + esc(today) + '" max="' + esc(today) + '">' +
+        '<div class="row" style="margin-top:8px">' +
+          '<button type="button" class="btn small" id="btnStreakStartSave">开始计时</button>' +
+          '<button type="button" class="btn ghost small" id="btnStreakPanelCancel">取消</button>' +
+        '</div></div>';
+    }
+  } else {
+    var ms = abstinenceMilestone(curDays);
+    h += '<div class="streak-main">' +
+      '<div class="streak-count-wrap"><span class="streak-days">' + esc(curDays) + '</span><span class="streak-unit">天</span>' +
+      (ms ? ' <span class="chip ok">' + esc(ms) + '</span>' : '') + '</div>' +
+      '<span class="hint">进行第 ' + esc(curDays + 1) + ' 天</span>' +
+      '</div>' +
+      '<div class="streak-meta">' +
+        '<span>始于 ' + esc(active.startDate) + '</span>' +
+        '<span>历史最长 ' + esc(bestDays) + ' 天</span>' +
+        (hist.length ? '<span>已记录 ' + esc(hist.length) + ' 轮</span>' : '') +
+      '</div>' +
+      '<div class="row">' +
+        '<button type="button" class="btn ghost small" id="btnStreakEditToggle">调整起始日</button>' +
+        '<button type="button" class="btn danger small" id="btnStreakResetToggle">' + esc(resetLabel) + '</button>' +
+      '</div>';
+
+    if (_streakPanel === "start") {
+      h += '<div class="streak-panel">' +
+        '<label class="fld" for="streakStartInput">调整本轮起始日期</label>' +
+        '<input type="date" id="streakStartInput" value="' + esc(active.startDate) + '" max="' + esc(today) + '">' +
+        '<div class="row" style="margin-top:8px">' +
+          '<button type="button" class="btn small" id="btnStreakStartSave">保存起始日</button>' +
+          '<button type="button" class="btn ghost small" id="btnStreakPanelCancel">取消</button>' +
+        '</div></div>';
+    } else if (_streakPanel === "reset") {
+      h += '<div class="streak-panel">' +
+        '<p class="hint" style="margin:0 0 6px">会保存本轮天数与复盘备注到下方历史，再重新计时。</p>' +
+        '<label class="fld" for="streakResetDate">重新开始日期</label>' +
+        '<input type="date" id="streakResetDate" value="' + esc(today) + '" min="' + esc(active.startDate) + '" max="' + esc(today) + '">' +
+        '<label class="fld" for="streakResetNote">触发原因 / 下次应对（选填）</label>' +
+        '<input type="text" id="streakResetNote" maxlength="300" placeholder="例如：熬夜刷手机太晚，下次十一点前把手机放书桌">' +
+        '<div class="row" style="margin-top:8px">' +
+          '<button type="button" class="btn warn small" id="btnStreakResetConfirm">确认重新计时</button>' +
+          '<button type="button" class="btn ghost small" id="btnStreakPanelCancel">取消</button>' +
+        '</div></div>';
+    }
+  }
+
+  if (hist.length) {
+    h += '<details class="streak-history"><summary>历史记录（' + esc(hist.length) + ' 轮 · 最长 ' + esc(bestDays) + ' 天）</summary><div>' +
+      hist.map(function (item) {
+        return '<div class="streak-hist-item"><div class="streak-hist-tx">' +
+          '<div><b>' + esc(item.days) + ' 天</b> <span class="hint">' + esc(item.startDate) + ' → ' + esc(item.endDate) + '</span></div>' +
+          (item.note ? '<div class="streak-hist-note">' + esc(item.note) + '</div>' : '') +
+          '</div><button type="button" class="btn ghost small" data-streak-del="' + esc(item.id) + '" aria-label="删除这条记录">✕</button></div>';
+      }).join("") +
+      '</div></details>';
+  }
+
+  box.innerHTML = h;
+
+  var discBtn = $("btnStreakDiscreet");
+  if (discBtn) {
+    discBtn.onclick = function () {
+      _streakDiscreet = !_streakDiscreet;
+      try { localStorage.setItem("sg_streak_discreet", _streakDiscreet ? "1" : "0"); } catch (e) {}
+      renderAbstinence();
+    };
+  }
+  var startNow = $("btnStreakStartNow");
+  if (startNow) {
+    startNow.onclick = function () {
+      startNow.disabled = true;
+      api("PUT", "/api/abstinence/start", { startDate: todayKey() }).then(function (res) {
+        state.abstinence = res;
+        _streakPanel = "";
+        renderAbstinence();
+        toast("已开始计时，加油");
+      }).catch(function (e) { toast(e.message); startNow.disabled = false; });
+    };
+  }
+  var editToggle = $("btnStreakEditToggle");
+  if (editToggle) {
+    editToggle.onclick = function () {
+      _streakPanel = _streakPanel === "start" ? "" : "start";
+      renderAbstinence();
+    };
+  }
+  var resetToggle = $("btnStreakResetToggle");
+  if (resetToggle) {
+    resetToggle.onclick = function () {
+      _streakPanel = _streakPanel === "reset" ? "" : "reset";
+      renderAbstinence();
+    };
+  }
+  var cancelBtn = $("btnStreakPanelCancel");
+  if (cancelBtn) {
+    cancelBtn.onclick = function () {
+      _streakPanel = "";
+      renderAbstinence();
+    };
+  }
+  var startSave = $("btnStreakStartSave");
+  if (startSave) {
+    startSave.onclick = function () {
+      var val = ($("streakStartInput").value || "").trim();
+      if (!val) { toast("请选择起始日期"); return; }
+      startSave.disabled = true;
+      api("PUT", "/api/abstinence/start", { startDate: val }).then(function (res) {
+        state.abstinence = res;
+        _streakPanel = "";
+        renderAbstinence();
+        toast("起始日期已更新");
+      }).catch(function (e) { toast(e.message); startSave.disabled = false; });
+    };
+  }
+  var resetConfirm = $("btnStreakResetConfirm");
+  if (resetConfirm) {
+    resetConfirm.onclick = function () {
+      var rDate = ($("streakResetDate").value || "").trim() || todayKey();
+      var rNote = ($("streakResetNote").value || "").trim();
+      resetConfirm.disabled = true;
+      api("POST", "/api/abstinence/reset", { date: rDate, note: rNote }).then(function (res) {
+        state.abstinence = res;
+        _streakPanel = "";
+        renderAbstinence();
+        toast("已记录本轮，重新开始计时");
+      }).catch(function (e) { toast(e.message); resetConfirm.disabled = false; });
+    };
+  }
+  box.querySelectorAll("[data-streak-del]").forEach(function (b) {
+    b.onclick = function () {
+      if (!confirm("删除这条历史记录？")) return;
+      api("DELETE", "/api/abstinence/" + encodeURIComponent(b.dataset.streakDel)).then(function (res) {
+        state.abstinence = res;
+        renderAbstinence();
+        toast("已删除");
+      }).catch(function (e) { toast(e.message); });
+    };
+  });
+}
+
 renderCalendar();
+renderAbstinence();
 restoreLastAsk();
