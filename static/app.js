@@ -235,7 +235,15 @@ function setScenery() {
     { file: "mt-fuji", name: "河口湖富士山", author: "Midori", license: "CC BY 3.0", source: "Lake_Kawaguchiko_Sakura_Mount_Fuji_4.JPG" },
     { file: "lake-louise", name: "加拿大露易丝湖", author: "Chensiyuan", license: "CC BY-SA 4.0", source: "1_lake_louise_pano_2019.jpg" },
     { file: "matterhorn", name: "瑞士马特洪峰", author: "Jean Schmitt", license: "CC BY-SA 4.0", source: "Milky_way_over_the_Stellisee_and_view_of_the_Matterhorn.jpg" },
-    { file: "milford-sound", name: "新西兰米尔福德峡湾", author: "Krzysztof Golik", license: "CC BY-SA 4.0", source: "Milford_Sound_in_Fiordland_National_Park_04.jpg" }
+    { file: "milford-sound", name: "新西兰米尔福德峡湾", author: "Krzysztof Golik", license: "CC BY-SA 4.0", source: "Milford_Sound_in_Fiordland_National_Park_04.jpg" },
+    { file: "meili", name: "云南梅里雪山", author: "Xuhaoqing995", license: "CC BY-SA 4.0", source: "卡瓦格博_南坡_2016.10.18.jpg" },
+    { file: "sayram", name: "新疆赛里木湖", author: "CatOnMars", license: "CC BY 4.0", source: "DJI_-_Lake_Sayram_-_Lake_&_Island_Drone_View.jpg" },
+    { file: "changbai", name: "长白山天池", author: "Acasis", license: "CC BY-SA 3.0", source: "Changbai-Gebirge.jpg" },
+    { file: "lofoten", name: "挪威罗弗敦群岛", author: "Simo Räsänen", license: "CC BY-SA 3.0", source: "Boat_dock_in_Reine,_Lofoten,_Norway,_2015_September.jpg" },
+    { file: "grand-canyon", name: "美国大峡谷", author: "Dietmar Rabich", license: "CC BY-SA 4.0", source: "Grand_Canyon_(Arizona,_USA),_South_Rim_nahe_Tusayan_--_2012_--_6040.jpg" },
+    { file: "skye", name: "苏格兰天空岛", author: "Clem_nat", license: "CC BY-SA 4.0", source: "Old_Man_Of_Storr.jpg" },
+    { file: "hallstatt", name: "奥地利哈尔施塔特湖", author: "chensiyuan", license: "CC BY-SA 4.0", source: "1_hallstatt_austria.jpg" },
+    { file: "aurora", name: "挪威极光", author: "Francesco Russo", license: "CC BY 3.0", source: "Aurora_(140959963).jpeg" }
   ];
   var seen = [];
   try {

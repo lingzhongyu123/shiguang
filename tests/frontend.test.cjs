@@ -205,7 +205,7 @@ test('index.html removes goals/todos cards and keeps 那年今日 before compose
 
 test('all scenery entries have matching webp files',()=>{
   const files=[...source.matchAll(/\{\s*file:\s*"([^"]+)"/g)].map(m=>m[1]);
-  assert.equal(files.length, 24);
+  assert.equal(files.length, 32);
   for (const f of files) {
     assert.ok(fs.existsSync('static/scenery/' + f + '.webp'), 'Missing scenery webp: ' + f);
   }
