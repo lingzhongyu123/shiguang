@@ -114,6 +114,20 @@ CREATE TABLE IF NOT EXISTS abstinences (
   active INTEGER NOT NULL DEFAULT 1,
   created_at TEXT DEFAULT (to_char(now() AT TIME ZONE 'Asia/Shanghai', 'YYYY-MM-DD HH24:MI:SS'))
 );
+CREATE TABLE IF NOT EXISTS chat_threads (
+  id INTEGER GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  title TEXT NOT NULL DEFAULT '新对话',
+  created_at TEXT DEFAULT (to_char(now() AT TIME ZONE 'Asia/Shanghai', 'YYYY-MM-DD HH24:MI:SS')),
+  updated_at TEXT DEFAULT (to_char(now() AT TIME ZONE 'Asia/Shanghai', 'YYYY-MM-DD HH24:MI:SS'))
+);
+CREATE TABLE IF NOT EXISTS chat_messages (
+  id INTEGER GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  thread_id INTEGER NOT NULL REFERENCES chat_threads(id) ON DELETE CASCADE,
+  role TEXT NOT NULL,
+  content TEXT NOT NULL,
+  meta_json TEXT DEFAULT '{}',
+  created_at TEXT DEFAULT (to_char(now() AT TIME ZONE 'Asia/Shanghai', 'YYYY-MM-DD HH24:MI:SS'))
+);
 """
 
 VECTOR_SCHEMA = """

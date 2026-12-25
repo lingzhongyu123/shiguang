@@ -607,3 +607,12 @@ test('multi-turn memory chat sends history, renders chat thread safely, and rese
   await new Promise(r=>setTimeout(r,10));
   assert.equal(sent[2].body.history,undefined);
 });
+
+test('apk hooks handle incoming share text and smart back button',()=>{
+  const {context:c,element:e}=harness();
+  e('inRaw').value='已有草稿';
+  const ok=c.window.__sgIncomingShare('从备忘录分享的一段话');
+  assert.equal(ok,true);
+  assert.match(e('inRaw').value,/已有草稿\n\n从备忘录分享的一段话/);
+  assert.equal(c.window.__sgHandleBack(),false);
+});

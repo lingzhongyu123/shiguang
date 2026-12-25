@@ -882,3 +882,13 @@ textarea:focus, input:focus, select:focus { outline: none; box-shadow: 0 0 0 3px
   line-height: 1.6;
   word-break: break-word;
 }
+
+.ask-thread-bar {
+  margin: 6px 0 8px;
+  gap: 6px;
+  align-items: center;
+}
+.ask-thread-bar select {
+  min-width: 0;
+  font-size: 13px;
+}

@@ -12,7 +12,7 @@
 <link rel="apple-touch-icon" href="/icon192.png">
 <link rel="icon" type="image/png" href="/icon192.png">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Serif+SC:wght@600;700&family=Noto+Sans+SC:wght@400;500;600&display=swap">
-<link rel="stylesheet" href="/style.css?v=30">
+<link rel="stylesheet" href="/style.css?v=31">
 </head>
 <body>
 
@@ -143,6 +143,13 @@
   <details class="card ask-card" id="askCard">
     <summary class="ask-summary">和拾光聊聊（基于你的记忆 · 不限话题）</summary>
     <div class="ask-body">
+      <div class="row ask-thread-bar" id="askThreadBar">
+        <select id="askThreadSelect" aria-label="历史对话列表" style="flex:1">
+          <option value="">＋ 新对话</option>
+        </select>
+        <button type="button" class="btn ghost small" id="btnAskNewThread">新对话</button>
+        <button type="button" class="btn danger small" id="btnAskDeleteThread" hidden>删除</button>
+      </div>
       <p class="hint" style="margin:6px 0 8px">想聊什么都可以——闲聊、梳理想法、讨论观点、查过去或问建议，我会结合你的核心记忆档案、重要事件与历史日志回答。只读不改写记录。</p>
       <div class="row" style="margin-bottom:8px">
         <select id="askRange" aria-label="检索时间范围" style="flex:1">
@@ -229,6 +236,6 @@
 </nav>
 <div class="toast" id="toast"></div>
 
-<script src="/app.js?v=38"></script>
+<script src="/app.js?v=39"></script>
 </body>
 </html>

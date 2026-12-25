@@ -60,12 +60,41 @@ jobs:
           cat > /tmp/shiguang-apk/www/index.html <<'HTML'
           <!doctype html>
           <html lang="zh-CN">
-          <head><meta charset="utf-8"><title>拾光</title></head>
-          <body style="background:#F7F5F1;font-family:sans-serif;text-align:center;padding-top:40vh;color:#333;">
-            正在打开拾光…
+          <head>
+            <meta charset="utf-8">
+            <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+            <title>拾光</title>
+            <style>
+              body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#F7F5F1;color:#2E2B27;font-family:-apple-system,BlinkMacSystemFont,"Noto Sans SC",sans-serif;text-align:center;padding:24px;box-sizing:border-box}
+              .box{max-width:300px}
+              h1{font-size:24px;margin:0 0 8px;letter-spacing:2px}
+              p{font-size:14px;color:#6E685F;line-height:1.6;margin:0 0 18px}
+              button{background:#3A5C76;color:#fff;border:0;border-radius:10px;padding:10px 22px;font-size:14px}
+            </style>
+          </head>
+          <body>
+            <div class="box">
+              <h1>拾光</h1>
+              <p id="msg">正在唤醒服务器，请稍候…</p>
+              <button id="retry" type="button">立即重试</button>
+            </div>
+            <script>
+              var target = "https://shiguang-ryos.onrender.com";
+              function ping(){
+                var msg = document.getElementById("msg");
+                msg.textContent = "正在连接拾光服务器…";
+                fetch(target + "/api/health", { cache: "no-store" })
+                  .then(function(r){ if(r.ok) location.replace(target); else throw new Error(); })
+                  .catch(function(){ msg.textContent = "暂时未连上服务器（可能正在冷启动或网络不稳定），稍后自动重试…"; });
+              }
+              document.getElementById("retry").onclick = ping;
+              setInterval(ping, 6000);
+              ping();
+            </script>
           </body>
           </html>
           HTML
+          cp /tmp/shiguang-apk/www/index.html /tmp/shiguang-apk/www/offline.html
 
           cd /tmp/shiguang-apk
           npm init -y
@@ -81,6 +110,7 @@ jobs:
               "webDir": "www",
               "server": {
                   "url": url,
+                  "errorPath": "offline.html",
                   "cleartext": False,
                   "allowNavigation": [host],
               },
@@ -96,10 +126,11 @@ jobs:
           npx cap add android
           npx cap sync android
 
-      - name: Apply app icon and display name
+      - name: Apply icon, name, back button, share intent, and status bar
         env:
           APP_NAME: ${{ github.event.inputs.app_name || '拾光' }}
           APP_ID: ${{ github.event.inputs.app_id || 'com.lingzhongyu.shiguang' }}
+          SERVER_URL: ${{ github.event.inputs.server_url || 'https://shiguang-ryos.onrender.com' }}
         run: |
           python3 -m pip install --quiet pillow
           python3 - <<'PY'
@@ -107,7 +138,8 @@ jobs:
           from PIL import Image
 
           src = "static/icon512.png"
-          res = "/tmp/shiguang-apk/android/app/src/main/res"
+          android_dir = "/tmp/shiguang-apk/android"
+          res = os.path.join(android_dir, "app/src/main/res")
           sizes = {
               "mipmap-mdpi": (48, 108),
               "mipmap-hdpi": (72, 162),
@@ -120,11 +152,9 @@ jobs:
               for folder, (legacy, fg) in sizes.items():
                   d = os.path.join(res, folder)
                   os.makedirs(d, exist_ok=True)
-                  # Legacy square and round icons
                   sq = base.resize((legacy, legacy), Image.Resampling.LANCZOS)
                   sq.save(os.path.join(d, "ic_launcher.png"), "PNG")
                   sq.save(os.path.join(d, "ic_launcher_round.png"), "PNG")
-                  # Adaptive icon foreground (centered with safe padding)
                   canvas = Image.new("RGBA", (fg, fg), (247, 245, 241, 255))
                   inner = int(fg * 0.68)
                   ico = base.resize((inner, inner), Image.Resampling.LANCZOS)
@@ -132,13 +162,12 @@ jobs:
                   canvas.paste(ico, (off, off), ico)
                   canvas.save(os.path.join(d, "ic_launcher_foreground.png"), "PNG")
 
-          # Set solid adaptive background color matching #F7F5F1
           bg_path = os.path.join(res, "values", "ic_launcher_background.xml")
           os.makedirs(os.path.dirname(bg_path), exist_ok=True)
           with open(bg_path, "w", encoding="utf-8") as f:
               f.write('<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <color name="ic_launcher_background">#F7F5F1</color>\n</resources>\n')
 
-          # Update strings.xml display name
+          # Display name in strings.xml
           strings_path = os.path.join(res, "values", "strings.xml")
           tree = ET.parse(strings_path)
           root = tree.getroot()
@@ -147,6 +176,141 @@ jobs:
               if el.attrib.get("name") in ("app_name", "title_activity_main"):
                   el.text = name
           tree.write(strings_path, encoding="utf-8", xml_declaration=True)
+
+          # Add ACTION_SEND text/plain intent-filter to AndroidManifest.xml
+          manifest_path = os.path.join(android_dir, "app/src/main/AndroidManifest.xml")
+          with open(manifest_path, "r", encoding="utf-8") as f:
+              manifest = f.read()
+          share_filter = """            <intent-filter>
+                  <action android:name="android.intent.action.SEND" />
+                  <category android:name="android.intent.category.DEFAULT" />
+                  <data android:mimeType="text/plain" />
+              </intent-filter>"""
+          if "android.intent.action.SEND" not in manifest:
+              manifest = manifest.replace("</intent-filter>", "</intent-filter>\n" + share_filter, 1)
+          with open(manifest_path, "w", encoding="utf-8") as f:
+              f.write(manifest)
+
+          # Write enhanced MainActivity.java:
+          # - Light status bar matching #F7F5F1
+          # - Smart back button (calls window.__sgHandleBack(), then double-tap to exit)
+          # - Receive shared text from Android share menu into #inRaw draft
+          app_id = os.environ["APP_ID"]
+          server_url = os.environ["SERVER_URL"].rstrip("/")
+          pkg_dir = os.path.join(android_dir, "app/src/main/java", *app_id.split("."))
+          os.makedirs(pkg_dir, exist_ok=True)
+          main_java = f"""package {app_id};
+
+          import android.content.Intent;
+          import android.graphics.Color;
+          import android.net.Uri;
+          import android.os.Bundle;
+          import android.webkit.WebView;
+          import android.widget.Toast;
+          import androidx.core.view.WindowCompat;
+          import androidx.core.view.WindowInsetsControllerCompat;
+          import com.getcapacitor.BridgeActivity;
+          import org.json.JSONObject;
+
+          public class MainActivity extends BridgeActivity {{
+              private long lastBackMs = 0L;
+              private String pendingShareText = null;
+              private static final String SERVER_URL = "{server_url}";
+
+              @Override
+              protected void onCreate(Bundle savedInstanceState) {{
+                  super.onCreate(savedInstanceState);
+                  getWindow().setStatusBarColor(Color.parseColor("#F7F5F1"));
+                  WindowInsetsControllerCompat ctrl = WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());
+                  if (ctrl != null) {{
+                      ctrl.setAppearanceLightStatusBars(true);
+                  }}
+                  captureShare(getIntent());
+              }}
+
+              @Override
+              protected void onNewIntent(Intent intent) {{
+                  super.onNewIntent(intent);
+                  setIntent(intent);
+                  if (captureShare(intent)) {{
+                      flushShare();
+                  }}
+              }}
+
+              @Override
+              public void onResume() {{
+                  super.onResume();
+                  if (pendingShareText != null && getBridge() != null && getBridge().getWebView() != null) {{
+                      getBridge().getWebView().postDelayed(this::flushShare, 900);
+                  }}
+              }}
+
+              private boolean captureShare(Intent intent) {{
+                  if (intent == null) return false;
+                  if (Intent.ACTION_SEND.equals(intent.getAction()) && "text/plain".equals(intent.getType())) {{
+                      String text = intent.getStringExtra(Intent.EXTRA_TEXT);
+                      if (text != null && !text.trim().isEmpty()) {{
+                          pendingShareText = text.trim();
+                          intent.removeExtra(Intent.EXTRA_TEXT);
+                          return true;
+                      }}
+                  }}
+                  return false;
+              }}
+
+              private void flushShare() {{
+                  if (pendingShareText == null || getBridge() == null) return;
+                  WebView wv = getBridge().getWebView();
+                  if (wv == null) return;
+                  final String text = pendingShareText;
+                  String jsArg = JSONObject.quote(text);
+                  wv.evaluateJavascript(
+                      "(function(){{ if (typeof window.__sgIncomingShare === 'function') return window.__sgIncomingShare(" + jsArg + "); return false; }})()",
+                      result -> {{
+                          if ("true".equals(result)) {{
+                              pendingShareText = null;
+                          }} else {{
+                              String encoded = Uri.encode(text);
+                              if (encoded.length() < 6000) {{
+                                  pendingShareText = null;
+                                  wv.loadUrl(SERVER_URL + "/?share_text=" + encoded);
+                              }}
+                          }}
+                      }}
+                  );
+              }}
+
+              @Override
+              public void onBackPressed() {{
+                  if (getBridge() != null && getBridge().getWebView() != null) {{
+                      WebView wv = getBridge().getWebView();
+                      wv.evaluateJavascript(
+                          "(function(){{ if (typeof window.__sgHandleBack === 'function') return window.__sgHandleBack(); return false; }})()",
+                          result -> {{
+                              if ("true".equals(result)) return;
+                              runOnUiThread(() -> {{
+                                  if (wv.canGoBack()) {{
+                                      wv.goBack();
+                                  }} else {{
+                                      long now = System.currentTimeMillis();
+                                      if (now - lastBackMs < 2000) {{
+                                          finish();
+                                      }} else {{
+                                          lastBackMs = now;
+                                          Toast.makeText(this, "再按一次退出拾光", Toast.LENGTH_SHORT).show();
+                                      }}
+                                  }}
+                              }});
+                          }}
+                      );
+                      return;
+                  }}
+                  super.onBackPressed();
+              }}
+          }}
+          """
+          with open(os.path.join(pkg_dir, "MainActivity.java"), "w", encoding="utf-8") as f:
+              f.write(main_java)
           PY
 
       - name: Build debug APK

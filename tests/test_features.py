@@ -302,6 +302,20 @@ def _make_sqlite_db():
       active INTEGER NOT NULL DEFAULT 1,
       created_at TEXT DEFAULT (strftime('%Y-%m-%d %H:%M:%S', 'now', '+8 hours'))
     );
+    CREATE TABLE chat_threads (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      title TEXT NOT NULL DEFAULT '新对话',
+      created_at TEXT DEFAULT (strftime('%Y-%m-%d %H:%M:%S', 'now', '+8 hours')),
+      updated_at TEXT DEFAULT (strftime('%Y-%m-%d %H:%M:%S', 'now', '+8 hours'))
+    );
+    CREATE TABLE chat_messages (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      thread_id INTEGER NOT NULL REFERENCES chat_threads(id) ON DELETE CASCADE,
+      role TEXT NOT NULL,
+      content TEXT NOT NULL,
+      meta_json TEXT DEFAULT '{}',
+      created_at TEXT DEFAULT (strftime('%Y-%m-%d %H:%M:%S', 'now', '+8 hours'))
+    );
     """)
     return conn
 
@@ -1543,6 +1557,47 @@ class EndpointFeatureTests(unittest.TestCase):
         self.assertEqual(d3["created"], 2)
         self.assertEqual(len(d3["jobIds"]), 2)
         mock_runner.assert_called_once()
+
+    def test_chat_threads_persist_reload_followup_and_delete(self):
+        self.assertEqual(self.anon_client.get("/api/chats").status_code, 401)
+        reply1 = json.dumps({
+            "answered": True, "answer": "第一轮：我们可以聊聊山川。",
+            "facts": [], "interpretations": [], "advice": [], "limitations": "",
+        }, ensure_ascii=False)
+        with patch.object(llm, "ask_glm", return_value=reply1):
+            r1 = self.client.post("/api/ask", json={"question": "聊聊我最近想去的地方", "save_thread": True})
+        self.assertEqual(r1.status_code, 200)
+        tid = r1.json()["threadId"]
+        self.assertIsInstance(tid, int)
+
+        # Thread appears in list with 2 messages (1 user + 1 assistant)
+        threads = self.client.get("/api/chats").json()
+        self.assertEqual(len(threads), 1)
+        self.assertEqual(threads[0]["id"], tid)
+        self.assertEqual(threads[0]["messageCount"], 2)
+
+        # Second turn with only thread_id auto-loads DB history into prompt
+        reply2 = json.dumps({
+            "answered": True, "answer": "第二轮：结合刚才说的，可以去雪山。",
+            "facts": [], "interpretations": [], "advice": [], "limitations": "",
+        }, ensure_ascii=False)
+        with patch.object(llm, "ask_glm", return_value=reply2) as mock2:
+            r2 = self.client.post("/api/ask", json={"question": "那具体推荐哪一种？", "thread_id": tid})
+        self.assertEqual(r2.status_code, 200)
+        self.assertEqual(r2.json()["threadId"], tid)
+        self.assertIn("聊聊我最近想去的地方", mock2.call_args.args[0])
+        self.assertIn("我们可以聊聊山川", mock2.call_args.args[0])
+
+        # Reload full thread
+        detail = self.client.get(f"/api/chats/{tid}").json()
+        self.assertEqual(len(detail["messages"]), 4)
+        self.assertEqual(detail["messages"][0]["role"], "user")
+        self.assertEqual(detail["messages"][3]["content"], "第二轮：结合刚才说的，可以去雪山。")
+
+        # Delete thread removes messages too
+        self.assertEqual(self.client.delete(f"/api/chats/{tid}").status_code, 200)
+        self.assertEqual(self.client.get(f"/api/chats/{tid}").status_code, 404)
+        self.assertEqual(self.client.get("/api/chats").json(), [])
 
 
 if __name__ == "__main__":

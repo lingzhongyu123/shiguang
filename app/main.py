@@ -1689,6 +1689,130 @@ class AskBody(BaseModel):
     end: str = ""
     followup: dict | None = None
     history: list[dict] | None = None
+    thread_id: int | None = None
+    save_thread: bool = False
+
+
+class ChatThreadCreateBody(BaseModel):
+    title: str = ""
+
+
+def _chat_title_from_text(text):
+    t = re.sub(r"\s+", " ", (text or "").strip())
+    if not t:
+        return "新对话"
+    return (t[:24] + "…") if len(t) > 24 else t
+
+
+def _load_thread_history(cur, thread_id):
+    cur.execute(
+        "SELECT role, content, meta_json FROM chat_messages"
+        " WHERE thread_id=%s ORDER BY id DESC LIMIT 16",
+        (thread_id,),
+    )
+    rows = list(reversed(cur.fetchall()))
+    out = []
+    for r in rows:
+        item = {"role": r["role"], "content": r["content"]}
+        if r["role"] == "assistant" and r.get("meta_json"):
+            try:
+                meta = json.loads(r["meta_json"])
+                item["sourceIds"] = [s["id"] for s in (meta.get("sources") or []) if isinstance(s, dict) and "id" in s]
+            except Exception:
+                pass
+        out.append(item)
+    return out
+
+
+@app.get("/api/chats", dependencies=[Depends(auth.require_login)])
+def list_chat_threads():
+    with db.db() as conn:
+        with conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cur:
+            cur.execute(
+                "SELECT t.id, t.title, t.created_at, t.updated_at,"
+                " (SELECT COUNT(*) FROM chat_messages m WHERE m.thread_id = t.id) AS msg_count"
+                " FROM chat_threads t"
+                " ORDER BY t.updated_at DESC, t.id DESC"
+                " LIMIT 50"
+            )
+            rows = cur.fetchall()
+            return [
+                {
+                    "id": int(r["id"]),
+                    "title": r["title"],
+                    "createdAt": r["created_at"],
+                    "updatedAt": r["updated_at"],
+                    "messageCount": int(r["msg_count"] or 0),
+                }
+                for r in rows
+            ]
+
+
+@app.post("/api/chats", dependencies=[Depends(auth.require_login)])
+def create_chat_thread(body: ChatThreadCreateBody):
+    title = _chat_title_from_text(body.title)
+    with db.db() as conn:
+        with conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cur:
+            cur.execute(
+                "INSERT INTO chat_threads(title) VALUES(%s) RETURNING id, title, created_at, updated_at",
+                (title,),
+            )
+            r = cur.fetchone()
+            return {
+                "id": int(r["id"]),
+                "title": r["title"],
+                "createdAt": r["created_at"],
+                "updatedAt": r["updated_at"],
+                "messageCount": 0,
+            }
+
+
+@app.get("/api/chats/{tid}", dependencies=[Depends(auth.require_login)])
+def get_chat_thread(tid: int):
+    with db.db() as conn:
+        with conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cur:
+            cur.execute(
+                "SELECT id, title, created_at, updated_at FROM chat_threads WHERE id=%s",
+                (tid,),
+            )
+            t = cur.fetchone()
+            if not t:
+                raise HTTPException(status_code=404, detail="对话不存在")
+            cur.execute(
+                "SELECT id, role, content, meta_json, created_at FROM chat_messages"
+                " WHERE thread_id=%s ORDER BY id ASC",
+                (tid,),
+            )
+            msgs = []
+            for m in cur.fetchall():
+                try:
+                    meta = json.loads(m["meta_json"] or "{}")
+                except Exception:
+                    meta = {}
+                msgs.append({
+                    "id": int(m["id"]),
+                    "role": m["role"],
+                    "content": m["content"],
+                    "meta": meta,
+                    "createdAt": m["created_at"],
+                })
+            return {
+                "id": int(t["id"]),
+                "title": t["title"],
+                "createdAt": t["created_at"],
+                "updatedAt": t["updated_at"],
+                "messages": msgs,
+            }
+
+
+@app.delete("/api/chats/{tid}", dependencies=[Depends(auth.require_login)])
+def delete_chat_thread(tid: int):
+    with db.db() as conn:
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM chat_threads WHERE id=%s", (tid,))
+            if cur.rowcount == 0:
+                raise HTTPException(status_code=404, detail="对话不存在")
+    return {"ok": True}
 
 
 _ASK_STOP_CHARS = set("我你他她它的是了在有和与就都也很这那什么哪怎么为什么吗呢吧啊请总结回顾最近月周天年")
@@ -1923,6 +2047,11 @@ def ask_journals(body: AskBody):
         profile_sections = db.archive_sections(conn, for_prompt=True)["sections"]
         has_profile = any(profile_sections.values())
         with conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cur:
+            if not history and body.thread_id is not None:
+                loaded_hist = _load_thread_history(cur, body.thread_id)
+                if loaded_hist:
+                    history, extra_ids = _sanitize_ask_history(loaded_hist)
+                    priority_ids = list(dict.fromkeys(priority_ids + extra_ids))
             cur.execute(
                 "SELECT id, date, mode, raw, polished, summary FROM entries"
                 " WHERE COALESCE(mode, '') NOT IN ('/周总结', '/月总结', '/查看画像')"
@@ -2045,6 +2174,48 @@ def ask_journals(body: AskBody):
         "usedEvents": bool(events_rows),
         "mode": cov_mode,
     }
+    if body.save_thread or body.thread_id is not None:
+        now_str = datetime.now(dates.SHANGHAI).strftime("%Y-%m-%d %H:%M:%S")
+        thread_title = _chat_title_from_text(question)
+        meta = {
+            "answered": result.get("answered", True),
+            "facts": result.get("facts", []),
+            "interpretations": result.get("interpretations", []),
+            "advice": result.get("advice", []),
+            "sources": result.get("sources", []),
+            "moodSources": result.get("moodSources", []),
+            "limitations": result.get("limitations", ""),
+            "coverage": result["coverage"],
+        }
+        with db.db() as conn:
+            with conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cur:
+                tid = body.thread_id
+                if tid is not None:
+                    cur.execute("SELECT id, title FROM chat_threads WHERE id=%s", (tid,))
+                    existing_t = cur.fetchone()
+                    if existing_t:
+                        thread_title = existing_t["title"]
+                        cur.execute("UPDATE chat_threads SET updated_at=%s WHERE id=%s", (now_str, tid))
+                    else:
+                        tid = None
+                if tid is None:
+                    cur.execute(
+                        "INSERT INTO chat_threads(title, created_at, updated_at) VALUES(%s, %s, %s) RETURNING id, title",
+                        (thread_title, now_str, now_str),
+                    )
+                    new_t = cur.fetchone()
+                    tid = int(new_t["id"])
+                    thread_title = new_t["title"]
+                cur.execute(
+                    "INSERT INTO chat_messages(thread_id, role, content, meta_json, created_at) VALUES(%s, 'user', %s, '{}', %s)",
+                    (tid, question, now_str),
+                )
+                cur.execute(
+                    "INSERT INTO chat_messages(thread_id, role, content, meta_json, created_at) VALUES(%s, 'assistant', %s, %s, %s)",
+                    (tid, result.get("answer") or "", json.dumps(meta, ensure_ascii=False), now_str),
+                )
+        result["threadId"] = tid
+        result["threadTitle"] = thread_title
     return result
 
 
