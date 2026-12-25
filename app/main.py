@@ -321,6 +321,103 @@ def process_log(body: ProcessBody, tasks: BackgroundTasks):
     return {"jobId": jid}
 
 
+class BatchImportItem(BaseModel):
+    raw: str
+    date: str = ""
+
+
+class BatchImportBody(BaseModel):
+    items: list[BatchImportItem]
+    analyze: bool = False
+    mode: str = ""
+
+
+def _run_batch_jobs(specs):
+    for jid, pbody in specs:
+        _run_process(jid, pbody)
+
+
+@app.post("/api/batch-import", dependencies=[Depends(auth.require_login)])
+def batch_import(body: BatchImportBody, tasks: BackgroundTasks):
+    modes = ('', '/只润色', '/快速', '/深度复盘', '/更新记忆', '/整理计划')
+    if body.mode not in modes:
+        raise HTTPException(status_code=400, detail="不支持的处理模式")
+    if not body.items:
+        raise HTTPException(status_code=400, detail="请至少选择一条日志")
+    if len(body.items) > 50:
+        raise HTTPException(status_code=400, detail="单次最多导入 50 篇，请分批选择")
+    cleaned = []
+    today = dates.today()
+    for idx, item in enumerate(body.items, 1):
+        raw = (item.raw or "").replace("\r\n", "\n").strip()
+        if not raw:
+            continue
+        if len(raw) > 200000:
+            raise HTTPException(status_code=400, detail=f"第 {idx} 篇超过长度上限")
+        d = (item.date or "").strip() or today
+        if not dates.valid_date(d):
+            raise HTTPException(status_code=400, detail=f"第 {idx} 篇日期须为 YYYY-MM-DD")
+        cleaned.append((d, raw))
+    if not cleaned:
+        raise HTTPException(status_code=400, detail="没有可导入的文字内容")
+
+    created_entries = []
+    job_specs = []
+    skipped = 0
+    seen_in_batch = set()
+    with db.db() as conn:
+        if body.analyze:
+            _touch_worker_lease(conn, BOOT_ID, stopped=0)
+        with conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cur:
+            for d, raw in cleaned:
+                key = (d, raw)
+                if key in seen_in_batch:
+                    skipped += 1
+                    continue
+                seen_in_batch.add(key)
+                cur.execute(
+                    "SELECT id FROM entries WHERE date=%s AND raw=%s LIMIT 1",
+                    (d, raw),
+                )
+                if cur.fetchone():
+                    skipped += 1
+                    continue
+                if body.analyze:
+                    cur.execute(
+                        "SELECT id FROM jobs WHERE date=%s AND raw=%s AND status IN ('queued','running') LIMIT 1",
+                        (d, raw),
+                    )
+                    if cur.fetchone():
+                        skipped += 1
+                        continue
+                    jid = uuid.uuid4().hex
+                    cur.execute(
+                        "INSERT INTO jobs(id,status,raw,mode,date,worker_id) VALUES(%s,'queued',%s,%s,%s,%s)",
+                        (jid, raw, body.mode, d, BOOT_ID),
+                    )
+                    job_specs.append((jid, ProcessBody(raw=raw, mode=body.mode, date=d)))
+                else:
+                    cur.execute(
+                        "INSERT INTO entries(date,mode,raw,polished,summary,understanding,perspective,growth,takeaway,advice,mempack,profile_delta,evidence,prompt_version,model)"
+                        " VALUES(%s,%s,%s,%s,'','','','','','[]','[]','','','',%s) RETURNING id",
+                        (d, body.mode, raw, raw, "import"),
+                    )
+                    created_entries.append(int(cur.fetchone()["id"]))
+
+    if body.analyze and job_specs:
+        tasks.add_task(_run_batch_jobs, job_specs)
+    elif created_entries:
+        tasks.add_task(_backfill_embeddings, min(40, max(10, len(created_entries))))
+    return {
+        "ok": True,
+        "mode": "queue" if body.analyze else "direct",
+        "created": len(job_specs) if body.analyze else len(created_entries),
+        "skipped": skipped,
+        "entryIds": created_entries,
+        "jobIds": [j for j, _ in job_specs],
+    }
+
+
 @app.get("/api/jobs", dependencies=[Depends(auth.require_login)])
 def list_jobs():
     with db.db() as conn:
@@ -1591,6 +1688,7 @@ class AskBody(BaseModel):
     start: str = ""
     end: str = ""
     followup: dict | None = None
+    history: list[dict] | None = None
 
 
 _ASK_STOP_CHARS = set("我你他她它的是了在有和与就都也很这那什么哪怎么为什么吗呢吧啊请总结回顾最近月周天年")
@@ -1646,6 +1744,10 @@ def _date_matches_question(date_str, matchers):
 
 def _is_advice_question(question):
     return bool(re.search(r"怎么办|咋办|建议|如何|怎么(?:做|选|办|安排|调整|应对|改善|解决)|要不要|该不该|纠结|规划|帮我想|有什么办法", question))
+
+
+def _is_narrow_history_lookup(question):
+    return bool(re.search(r"写了什么|记了什么|记录了什么|哪天|哪几天|什么时候|有没有写|查一下|查证|有哪些(?:日记|日志|记录)", question))
 
 
 def _select_ask_entries(conn, rows, question, mood_by_date=None, priority_ids=None, max_entries=24, max_chars=40000):
@@ -1772,13 +1874,39 @@ def _sanitize_followup(raw_followup):
     return {"question": pq, "answer": pa, "sourceIds": list(dict.fromkeys(sids))}
 
 
+def _sanitize_ask_history(raw_history):
+    if not isinstance(raw_history, list):
+        return [], []
+    turns = []
+    source_ids = []
+    for item in raw_history[-16:]:
+        if not isinstance(item, dict):
+            continue
+        role = item.get("role")
+        if role not in ("user", "assistant"):
+            continue
+        limit = 600 if role == "user" else 1200
+        content = str(item.get("content") or "").strip()[:limit]
+        if content:
+            turns.append({"role": role, "content": content})
+        raw_ids = item.get("sourceIds") or item.get("source_ids") or []
+        if isinstance(raw_ids, list):
+            for x in raw_ids[:10]:
+                try:
+                    if not isinstance(x, bool):
+                        source_ids.append(int(x))
+                except (TypeError, ValueError):
+                    pass
+    return turns, list(dict.fromkeys(source_ids))[-16:]
+
+
 @app.post("/api/ask", dependencies=[Depends(auth.require_login)])
 def ask_journals(body: AskBody):
     question = (body.question or "").strip()
     if not question:
-        raise HTTPException(status_code=400, detail="请输入想向日志提问的内容")
+        raise HTTPException(status_code=400, detail="请输入想聊的内容")
     if len(question) > 1000:
-        raise HTTPException(status_code=400, detail="问题过长，请精简到 1000 字以内")
+        raise HTTPException(status_code=400, detail="内容过长，请精简到 1000 字以内")
     start = (body.start or "").strip()
     end = (body.end or "").strip()
     if start and not dates.valid_date(start):
@@ -1788,10 +1916,12 @@ def ask_journals(body: AskBody):
     if start and end and start > end:
         raise HTTPException(status_code=400, detail="起始日期不能晚于结束日期")
     followup = _sanitize_followup(body.followup)
-    followup_ids = followup["sourceIds"] if followup else []
+    history, history_ids = _sanitize_ask_history(body.history)
+    priority_ids = list(dict.fromkeys((followup["sourceIds"] if followup else []) + history_ids))
 
     with db.db() as conn:
         profile_sections = db.archive_sections(conn, for_prompt=True)["sections"]
+        has_profile = any(profile_sections.values())
         with conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cur:
             cur.execute(
                 "SELECT id, date, mode, raw, polished, summary FROM entries"
@@ -1801,9 +1931,9 @@ def ask_journals(body: AskBody):
                 (start, start, end, end),
             )
             rows = list(cur.fetchall())
-            if followup_ids:
+            if priority_ids:
                 existing_ids = {int(r["id"]) for r in rows}
-                missing_ids = [sid for sid in followup_ids if sid not in existing_ids]
+                missing_ids = [sid for sid in priority_ids if sid not in existing_ids]
                 if missing_ids:
                     cur.execute(
                         "SELECT id, date, mode, raw, polished, summary FROM entries WHERE id = ANY(%s)",
@@ -1817,9 +1947,31 @@ def ask_journals(body: AskBody):
                 (start, start, end, end),
             )
             mood_rows = [dict(r) for r in cur.fetchall()]
+            cur.execute(
+                "SELECT date, event_type, title, description, importance FROM events"
+                " WHERE (%s = '' OR date >= %s) AND (%s = '' OR date <= %s)"
+                " ORDER BY importance DESC, date DESC, id DESC LIMIT 30",
+                (start, start, end, end),
+            )
+            events_rows = [dict(r) for r in cur.fetchall()]
+            if not events_rows and (start or end):
+                cur.execute(
+                    "SELECT date, event_type, title, description, importance FROM events"
+                    " ORDER BY importance DESC, date DESC, id DESC LIMIT 15"
+                )
+                events_rows = [dict(r) for r in cur.fetchall()]
         total_in_range = len(rows)
         is_advice = _is_advice_question(question) or bool(followup)
-        if total_in_range == 0 and not mood_rows and not is_advice:
+        has_dialog_ctx = bool(history or followup)
+        if (
+            total_in_range == 0
+            and not mood_rows
+            and not is_advice
+            and not has_dialog_ctx
+            and not has_profile
+            and not events_rows
+            and _is_narrow_history_lookup(question)
+        ):
             return {
                 "answered": False,
                 "answer": "在所选日期范围内还没有找到可检索的日志或每日心情记录。",
@@ -1835,13 +1987,20 @@ def ask_journals(body: AskBody):
                     "examinedCount": 0,
                     "totalInRange": 0,
                     "moodCount": 0,
-                    "usedProfile": any(profile_sections.values()),
+                    "eventCount": 0,
+                    "usedProfile": False,
+                    "usedEvents": False,
                     "mode": "empty",
                 },
             }
         mood_by_date = {m["date"]: m["mood"] for m in mood_rows}
         entry_dates_with_entries = {r["date"] for r in rows if r["date"]}
-        examined = _select_ask_entries(conn, rows, question, mood_by_date=mood_by_date, priority_ids=followup_ids)
+        retrieval_query = question
+        if history and len(question) < 28:
+            prev_user = [t["content"] for t in history if t.get("role") == "user"]
+            if prev_user:
+                retrieval_query = (prev_user[-1][:200] + " " + question).strip()
+        examined = _select_ask_entries(conn, rows, retrieval_query, mood_by_date=mood_by_date, priority_ids=priority_ids)
         examined_ids = {e["id"] for e in examined}
         unselected_summaries = []
         if total_in_range > len(examined):
@@ -1854,12 +2013,12 @@ def ask_journals(body: AskBody):
                 unselected_summaries.append({"id": rid, "date": r["date"] or "", "title": first_line, "summary": sum_txt or first_line})
 
     allowed_entries = {e["id"]: {"id": e["id"], "date": e["date"], "title": e["title"]} for e in examined}
-    kws = _ask_keywords(question)
+    kws = _ask_keywords(retrieval_query)
     prompt = llm.build_ask_prompt(
         question, examined, (start, end), total_in_range,
         mood_rows=mood_rows, entry_dates_with_entries=entry_dates_with_entries,
         profile_sections=profile_sections, unselected_summaries=unselected_summaries,
-        keywords=kws, followup=followup,
+        keywords=kws, followup=followup, events=events_rows, history=history,
     )
     try:
         reply = llm.ask_glm(prompt)
@@ -1868,7 +2027,7 @@ def ask_journals(body: AskBody):
         raise HTTPException(status_code=504 if "超时" in msg else 502, detail=msg)
     result = parser.parse_ask_result(reply, allowed_entries, allowed_moods=mood_by_date)
     if total_in_range == 0 and not mood_rows:
-        cov_mode = "advice_only"
+        cov_mode = "advice_only" if is_advice else "memory_chat"
     elif total_in_range == 0:
         cov_mode = "moods_only"
     elif len(examined) == total_in_range:
@@ -1881,7 +2040,9 @@ def ask_journals(body: AskBody):
         "examinedCount": len(examined),
         "totalInRange": total_in_range,
         "moodCount": len(mood_rows),
-        "usedProfile": any(profile_sections.values()),
+        "eventCount": len(events_rows),
+        "usedProfile": has_profile,
+        "usedEvents": bool(events_rows),
         "mode": cov_mode,
     }
     return result

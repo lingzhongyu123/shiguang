@@ -12,7 +12,7 @@
 <link rel="apple-touch-icon" href="/icon192.png">
 <link rel="icon" type="image/png" href="/icon192.png">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Serif+SC:wght@600;700&family=Noto+Sans+SC:wght@400;500;600&display=swap">
-<link rel="stylesheet" href="/style.css?v=29">
+<link rel="stylesheet" href="/style.css?v=30">
 </head>
 <body>
 
@@ -72,11 +72,27 @@
     </div>
     <p class="hint" id="modeHint" hidden></p>
     <div class="composer-actions">
-      <button class="btn ghost" id="btnNoteImport">导入备忘录 TXT</button>
-      <input type="file" id="fileNoteImport" accept=".txt,text/plain" hidden>
+      <button class="btn ghost" id="btnNoteImport">导入 TXT（可多选）</button>
+      <input type="file" id="fileNoteImport" accept=".txt,text/plain" multiple hidden>
       <button class="btn" id="btnProcess">提交并处理</button>
     </div>
     <p class="hint" id="procHint">通常约 30–60 秒。原文保存后可以离开，稍后回来查看。</p>
+  </div>
+  <div class="card batch-import-card" id="batchImportCard" hidden>
+    <div class="row" style="justify-content:space-between;align-items:center">
+      <h2 style="font-size:16px;margin:0">批量导入 TXT</h2>
+      <span class="hint" id="batchImportCount"></span>
+    </div>
+    <div class="batch-import-list" id="batchImportList"></div>
+    <div class="batch-import-mode">
+      <label><input type="radio" name="batchMode" value="direct" checked> 极速直接存进时间轴（不等待 AI，需要时可点重新分析）</label>
+      <label><input type="radio" name="batchMode" value="queue"> 后台排队 AI 分析（提交后可离开页面）</label>
+    </div>
+    <div class="row" style="margin-top:10px;justify-content:flex-end;gap:8px">
+      <button type="button" class="btn ghost small" id="btnBatchAddMore">继续添加</button>
+      <button type="button" class="btn ghost small" id="btnBatchCancel">取消</button>
+      <button type="button" class="btn small" id="btnBatchSubmit">一键导入</button>
+    </div>
   </div>
   <div class="card" id="unfinishedBox" hidden></div>
 </section>
@@ -125,15 +141,15 @@
   </div>
 
   <details class="card ask-card" id="askCard">
-    <summary class="ask-summary">问问拾光（查过去 · 问建议）</summary>
+    <summary class="ask-summary">和拾光聊聊（基于你的记忆 · 不限话题）</summary>
     <div class="ask-body">
-      <p class="hint" style="margin:6px 0 8px">可检索所选范围的日志与自评心情，也可以结合你的个人档案和过往经历问「怎么办」「给建议」。只读不改写记录。</p>
+      <p class="hint" style="margin:6px 0 8px">想聊什么都可以——闲聊、梳理想法、讨论观点、查过去或问建议，我会结合你的核心记忆档案、重要事件与历史日志回答。只读不改写记录。</p>
       <div class="row" style="margin-bottom:8px">
         <select id="askRange" aria-label="检索时间范围" style="flex:1">
+          <option value="all">全部记忆与日志</option>
           <option value="30d">最近 30 天（近一月）</option>
           <option value="7d">最近 7 天</option>
           <option value="90d">最近 90 天</option>
-          <option value="all">全部时间</option>
           <option value="custom">自定义日期范围</option>
         </select>
       </div>
@@ -143,7 +159,8 @@
         <input type="date" id="askEnd" aria-label="提问结束日期">
       </div>
       <div class="row ask-chips" id="askChips" style="margin:6px 0 8px">
-        <button type="button" class="btn ghost small" data-ask-chip="我最近反复卡住的问题是什么，接下来该怎么办？">卡点怎么办</button>
+        <button type="button" class="btn ghost small" data-ask-chip="随便聊聊我最近的状态吧，你觉得我这阵子怎么样？">聊聊近况</button>
+        <button type="button" class="btn ghost small" data-ask-chip="结合你对我的了解，我最近最值得专注的一件事是什么？">结合记忆聊方向</button>
         <button type="button" class="btn ghost small" data-ask-chip="结合我最近的记录和个人档案，下一步有什么具体建议？">下一步建议</button>
         <button type="button" class="btn ghost small" data-ask-chip="这段时间哪些天情绪不好或烦躁，当时写了什么？">查情绪与记录</button>
       </div>
@@ -151,10 +168,10 @@
         <span class="hint" id="askFollowupLabel">正在接着上一轮追问</span>
         <button type="button" class="btn ghost small" id="btnAskFollowupCancel">取消追问</button>
       </div>
-      <textarea id="askQuestion" rows="2" placeholder="问过去发生的事，或直接问「这种情况我该怎么办 / 有什么建议」…"></textarea>
+      <textarea id="askQuestion" rows="2" placeholder="想聊什么都可以——闲聊、吐槽、探讨想法或查过去，我会结合你的记忆回答…"></textarea>
       <div class="row" style="margin-top:8px;justify-content:space-between">
         <div class="row">
-          <button type="button" class="btn small" id="btnAsk">提问</button>
+          <button type="button" class="btn small" id="btnAsk">发送</button>
           <button type="button" class="btn ghost small" id="btnAskCancel" hidden>取消</button>
         </div>
         <span class="hint" id="askStatus"></span>
@@ -212,6 +229,6 @@
 </nav>
 <div class="toast" id="toast"></div>
 
-<script src="/app.js?v=37"></script>
+<script src="/app.js?v=38"></script>
 </body>
 </html>

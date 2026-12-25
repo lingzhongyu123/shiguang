@@ -205,7 +205,7 @@ test('index.html removes goals/todos cards and keeps 那年今日 before compose
 
 test('all scenery entries have matching webp files',()=>{
   const files=[...source.matchAll(/\{\s*file:\s*"([^"]+)"/g)].map(m=>m[1]);
-  assert.equal(files.length, 32);
+  assert.equal(files.length, 41);
   for (const f of files) {
     assert.ok(fs.existsSync('static/scenery/' + f + '.webp'), 'Missing scenery webp: ' + f);
   }
@@ -523,4 +523,87 @@ test('abstinence streak card renders count, milestone, discreet toggle, and esca
   assert.equal(data.get('sg_streak_discreet'),'1');
   assert.match(e('streakCard').innerHTML,/自律天数/);
   assert.doesNotMatch(e('streakCard').innerHTML,/记录破戒/);
+});
+
+test('guessNoteDate extracts dates from filename and text and falls back to today',()=>{
+  const {context:c}=harness();
+  const today=c.todayKey();
+  assert.equal(c.guessNoteDate('2026-12-23_日记.txt','今天很开心'),'2026-12-23');
+  assert.equal(c.guessNoteDate('20261205.txt','正文'),'2026-12-05');
+  assert.equal(c.guessNoteDate('备忘录.txt','2026年11月9日 整理笔记'),'2026-11-09');
+  assert.equal(c.guessNoteDate('随记.txt','无日期内容'),today);
+});
+
+test('fileNoteImport supports multiple txt files and populates batch import card',async ()=>{
+  const htmlSrc=fs.readFileSync('static/index.html','utf8');
+  assert.match(htmlSrc,/id="fileNoteImport"[^>]*multiple/);
+  const {context:c,element:e}=harness({FileReader:class {
+    readAsArrayBuffer(f){
+      this.result=new TextEncoder().encode(f._content).buffer;
+      this.onload();
+    }
+  }});
+  c.$('fileNoteImport').onchange({target:{files:[
+    {name:'2026-12-22.txt',size:20,_content:'第一篇内容'},
+    {name:'2026-12-21.txt',size:20,_content:'第二篇内容'}
+  ],value:'x'}});
+  await new Promise(r=>setImmediate(r));
+  assert.equal(e('batchImportCard').hidden,false);
+  assert.match(e('batchImportCount').textContent,/2 篇/);
+  const listHtml=e('batchImportList').innerHTML;
+  assert.match(listHtml,/2026-12-21\.txt/);
+  assert.match(listHtml,/2026-12-22\.txt/);
+  assert.ok(listHtml.indexOf('2026-12-21.txt') < listHtml.indexOf('2026-12-22.txt'));
+  assert.match(listHtml,/value="2026-12-21"/);
+  assert.match(listHtml,/value="2026-12-22"/);
+  assert.equal(e('btnBatchSubmit').textContent,'一键导入 (2)');
+});
+
+test('multi-turn memory chat sends history, renders chat thread safely, and resets on clear',async ()=>{
+  const sent=[];
+  const {context:c,element:e}=harness({
+    fetch:async (url,opts)=>{
+      sent.push({url,body:JSON.parse(opts.body)});
+      return {
+        ok:true,status:200,
+        json:async ()=>({
+          answered:true,
+          answer:'结合你的记忆，第 ' + sent.length + ' 轮回复 <script>bad()</script>',
+          facts:[],interpretations:[],advice:[],sources:[{id:5,date:'2026-12-01',title:'旧日记'}],moodSources:[],
+          coverage:{start:'',end:'',examinedCount:0,totalInRange:0,moodCount:0,eventCount:2,usedProfile:true,usedEvents:true,mode:'memory_chat'}
+        })
+      };
+    }
+  });
+  e('askRange').value='all';
+  e('askQuestion').value='今天想随便聊聊电影';
+  e('btnAsk').onclick();
+  await new Promise(r=>setTimeout(r,10));
+  assert.equal(sent.length,1);
+  assert.equal(sent[0].body.history,undefined);
+  assert.equal(e('askQuestion').value,'');
+  assert.match(e('askResult').innerHTML,/结合记忆自由对话/);
+  assert.match(e('askResult').innerHTML,/2 条重要事件/);
+  assert.doesNotMatch(e('askResult').innerHTML,/<script>/);
+
+  // Second turn automatically carries history & renders chat thread bubbles
+  e('askQuestion').value='那你结合我性格推荐一部吧';
+  e('btnAsk').onclick();
+  await new Promise(r=>setTimeout(r,10));
+  assert.equal(sent.length,2);
+  assert.equal(sent[1].body.history.length,2);
+  assert.equal(sent[1].body.history[0].role,'user');
+  assert.equal(sent[1].body.history[1].role,'assistant');
+  assert.deepEqual(sent[1].body.history[1].sourceIds,[5]);
+  assert.match(e('askResult').innerHTML,/class="ask-chat-thread"/);
+  assert.match(e('askResult').innerHTML,/今天想随便聊聊电影/);
+  assert.match(e('askResult').innerHTML,/那你结合我性格推荐一部吧/);
+
+  // Clear resets turns so a fresh conversation starts without history
+  e('btnAskClear').onclick();
+  assert.equal(e('askResult').hidden,true);
+  e('askQuestion').value='换个全新话题';
+  e('btnAsk').onclick();
+  await new Promise(r=>setTimeout(r,10));
+  assert.equal(sent[2].body.history,undefined);
 });

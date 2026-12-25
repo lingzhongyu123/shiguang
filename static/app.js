@@ -243,7 +243,16 @@ function setScenery() {
     { file: "grand-canyon", name: "美国大峡谷", author: "Dietmar Rabich", license: "CC BY-SA 4.0", source: "Grand_Canyon_(Arizona,_USA),_South_Rim_nahe_Tusayan_--_2012_--_6040.jpg" },
     { file: "skye", name: "苏格兰天空岛", author: "Clem_nat", license: "CC BY-SA 4.0", source: "Old_Man_Of_Storr.jpg" },
     { file: "hallstatt", name: "奥地利哈尔施塔特湖", author: "chensiyuan", license: "CC BY-SA 4.0", source: "1_hallstatt_austria.jpg" },
-    { file: "aurora", name: "挪威极光", author: "Francesco Russo", license: "CC BY 3.0", source: "Aurora_(140959963).jpeg" }
+    { file: "aurora", name: "挪威极光", author: "Francesco Russo", license: "CC BY 3.0", source: "Aurora_(140959963).jpeg" },
+    { file: "lugu-lake", name: "云南泸沽湖", author: "Rod Waddington", license: "CC BY-SA 2.0", source: "Lake_Lugu,_Yunnan_-_44579786302.jpg" },
+    { file: "siguniang", name: "四川四姑娘山", author: "Johannes Böckh", license: "CC BY-SA 3.0", source: "Mount_Siguniang_2.jpg" },
+    { file: "lake-bled", name: "斯洛文尼亚布莱德湖", author: "Krzysztof Golik", license: "CC BY-SA 4.0", source: "Bled_Castle_(1).jpg" },
+    { file: "lauterbrunnen", name: "瑞士劳特布龙嫩雪谷", author: "Keith Halstead", license: "CC BY-SA 3.0", source: "Lauterbrunnen-valley.jpg" },
+    { file: "plitvice", name: "克罗地亚十六湖瀑布", author: "Tesla Delacroix", license: "CC BY-SA 4.0", source: "Plitvice_Lakes1.jpg" },
+    { file: "geiranger", name: "挪威盖朗厄尔峡湾", author: "Diego Delso", license: "CC BY-SA 4.0", source: "Fiordo_de_Geiranger_desde_Flydalsjuvet,_Noruega,_2019-09-07,_DD_59.jpg" },
+    { file: "crater-lake", name: "美国火山口湖", author: "John Manard", license: "CC BY-SA 2.0", source: "Crater_Lake_National_Park_(2023).jpg" },
+    { file: "machu-picchu", name: "秘鲁马丘比丘", author: "Draceane", license: "CC BY-SA 4.0", source: "Machu_Picchu,_2023_(012).jpg" },
+    { file: "monument-valley", name: "美国纪念碑谷", author: "King of Hearts", license: "CC BY-SA 4.0", source: "Forrest_Gump_Point_Monument_Valley_November_2018_001.jpg" }
   ];
   var seen = [];
   try {
@@ -1528,28 +1537,202 @@ function decodeNote(buffer) {
   try { return new TextDecoder('utf-8', {fatal: true}).decode(bytes); }
   catch (e) { return new TextDecoder('gb18030', {fatal: true}).decode(bytes); }
 }
+
+function validYmd(y, m, d) {
+  var yi = +y, mi = +m, di = +d;
+  if (yi < 2015 || yi > 2035 || mi < 1 || mi > 12 || di < 1 || di > 31) return '';
+  var dt = new Date(yi, mi - 1, di);
+  if (dt.getFullYear() !== yi || dt.getMonth() !== mi - 1 || dt.getDate() !== di) return '';
+  return yi + '-' + ('0' + mi).slice(-2) + '-' + ('0' + di).slice(-2);
+}
+
+function guessNoteDate(fileName, text) {
+  var today = todayKey();
+  var nowY = +today.slice(0, 4);
+  var sources = [String(fileName || ''), String(text || '').slice(0, 160)];
+  for (var i = 0; i < sources.length; i++) {
+    var s = sources[i];
+    var m = s.match(/(20\d{2})[-/.年](\d{1,2})[-/.月](\d{1,2})/);
+    if (m) {
+      var d1 = validYmd(m[1], m[2], m[3]);
+      if (d1) return d1;
+    }
+    m = s.match(/(?:^|\D)(20\d{2})(\d{2})(\d{2})(?:\D|$)/);
+    if (m) {
+      var d2 = validYmd(m[1], m[2], m[3]);
+      if (d2) return d2;
+    }
+    m = s.match(/(?:^|[^\d])(\d{1,2})月(\d{1,2})日?/);
+    if (m) {
+      var d3 = validYmd(nowY, m[1], m[2]);
+      if (d3) return d3 > today ? (validYmd(nowY - 1, m[1], m[2]) || today) : d3;
+    }
+  }
+  var head = String(text || '').slice(0, 40);
+  if (/前天/.test(head)) return shiftDay(today, -2);
+  if (/昨天/.test(head)) return shiftDay(today, -1);
+  return today;
+}
+
+function shiftDay(dateStr, delta) {
+  var p = String(dateStr || todayKey()).split('-');
+  var d = new Date(+p[0], +p[1] - 1, +p[2] + delta);
+  return d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) + '-' + ('0' + d.getDate()).slice(-2);
+}
+
+var _batchItems = [];
+var _batchBusy = false;
+
+function readTxtFile(file) {
+  return new Promise(function (resolve, reject) {
+    if (!/\.txt$/i.test(file.name)) { reject(new Error(file.name + ' 不是 TXT 文件')); return; }
+    if (file.size > 1024 * 1024) { reject(new Error(file.name + ' 超过 1MB')); return; }
+    var reader = new FileReader();
+    reader.onerror = function () { reject(new Error(file.name + ' 读取失败')); };
+    reader.onload = function () {
+      try {
+        var text = decodeNote(reader.result).replace(/^\uFEFF/, '');
+        if (!text.trim()) { reject(new Error(file.name + ' 没有文字')); return; }
+        if (text.indexOf('\u0000') !== -1) { reject(new Error(file.name + ' 编码无法识别')); return; }
+        resolve({ name: file.name, raw: text, date: guessNoteDate(file.name, text) });
+      } catch (e) {
+        reject(new Error(file.name + ' 编码解析失败'));
+      }
+    };
+    reader.readAsArrayBuffer(file);
+  });
+}
+
+function renderBatchImport() {
+  var card = $('batchImportCard');
+  if (!card) return;
+  if (!_batchItems.length) {
+    card.hidden = true;
+    $('batchImportList').innerHTML = '';
+    return;
+  }
+  card.hidden = false;
+  $('batchImportCount').textContent = '已选 ' + _batchItems.length + ' 篇（最多 50 篇）';
+  var html = '';
+  for (var i = 0; i < _batchItems.length; i++) {
+    var it = _batchItems[i];
+    var preview = it.raw.replace(/\s+/g, ' ').trim().slice(0, 32);
+    html += '<div class="batch-import-row">' +
+      '<input type="date" data-batch-date="' + i + '" value="' + esc(it.date) + '" aria-label="日志日期">' +
+      '<div class="batch-import-meta">' +
+      '<div class="batch-import-name">' + esc(it.name) + '</div>' +
+      '<div class="batch-import-preview">' + esc(preview) + ' · ' + it.raw.trim().length + ' 字</div>' +
+      '</div>' +
+      '<button type="button" class="btn ghost small" data-batch-rm="' + i + '" aria-label="移除">×</button>' +
+      '</div>';
+  }
+  $('batchImportList').innerHTML = html;
+  var submitBtn = $('btnBatchSubmit');
+  if (submitBtn) {
+    submitBtn.disabled = _batchBusy;
+    submitBtn.textContent = _batchBusy ? '正在导入…' : '一键导入 (' + _batchItems.length + ')';
+  }
+}
+
+if ($('batchImportList')) {
+  $('batchImportList').addEventListener('change', function (e) {
+    var idx = e.target.getAttribute('data-batch-date');
+    if (idx !== null && _batchItems[+idx]) {
+      _batchItems[+idx].date = e.target.value || todayKey();
+    }
+  });
+  $('batchImportList').addEventListener('click', function (e) {
+    var btn = e.target.closest ? e.target.closest('[data-batch-rm]') : null;
+    if (!btn) return;
+    _batchItems.splice(+btn.getAttribute('data-batch-rm'), 1);
+    renderBatchImport();
+  });
+}
+
+if ($('btnBatchAddMore')) {
+  $('btnBatchAddMore').onclick = function () { $('fileNoteImport').click(); };
+}
+if ($('btnBatchCancel')) {
+  $('btnBatchCancel').onclick = function () {
+    if (_batchBusy) return;
+    _batchItems = [];
+    renderBatchImport();
+  };
+}
+if ($('btnBatchSubmit')) {
+  $('btnBatchSubmit').onclick = function () {
+    if (_batchBusy || !_batchItems.length) return;
+    var modeEl = document.querySelector('input[name="batchMode"]:checked');
+    var analyze = modeEl ? modeEl.value === 'queue' : false;
+    _batchBusy = true;
+    renderBatchImport();
+    api('POST', '/api/batch-import', {
+      items: _batchItems.map(function (it) { return { date: it.date || todayKey(), raw: it.raw }; }),
+      analyze: analyze,
+      mode: ''
+    }).then(function (res) {
+      _batchItems = [];
+      _batchBusy = false;
+      renderBatchImport();
+      if (analyze) {
+        loadUnfinished();
+        toast('已加入后台分析队列 ' + res.created + ' 篇' + (res.skipped ? '，跳过重复 ' + res.skipped + ' 篇' : ''));
+      } else {
+        refreshAll();
+        toast('已极速导入 ' + res.created + ' 篇' + (res.skipped ? '，跳过重复 ' + res.skipped + ' 篇' : ''));
+      }
+    }).catch(function (err) {
+      _batchBusy = false;
+      renderBatchImport();
+      toast('批量导入失败：' + (err.message || err));
+    });
+  };
+}
+
 $('btnNoteImport').onclick = function () { $('fileNoteImport').click(); };
 $('fileNoteImport').onchange = function (event) {
-  var file = event.target.files[0];
+  var files = Array.prototype.slice.call(event.target.files || []);
   event.target.value = '';
-  if (!file) return;
-  if (!/\.txt$/i.test(file.name)) { toast('请在备忘录中导出 TXT 文件后选择'); return; }
-  if (file.size > 1024 * 1024) { toast('文本超过 1MB，请拆分后导入'); return; }
-  var reader = new FileReader();
-  reader.onerror = function () { toast('文件读取失败，请重新选择'); };
-  reader.onload = function () {
-    try {
-      var text = decodeNote(reader.result).replace(/^\uFEFF/, '');
-      if (!text.trim()) { toast('这个文件没有文字'); return; }
-      if (text.indexOf('\u0000') !== -1) { toast('无法识别文本编码，请重新导出 TXT'); return; }
-      var input = $('inRaw');
-      input.value = input.value + (input.value ? '\n\n' : '') + text;
-      saveDraft();
-      input.focus();
-      toast('文字已加入草稿，请核对内容和日志日期后提交');
-    } catch (e) { toast('导入失败，请确认文件为 TXT 文本'); }
-  };
-  reader.readAsArrayBuffer(file);
+  if (!files.length) return;
+  if (files.length === 1 && !_batchItems.length) {
+    var file = files[0];
+    if (!/\.txt$/i.test(file.name)) { toast('请在备忘录中导出 TXT 文件后选择'); return; }
+    if (file.size > 1024 * 1024) { toast('文本超过 1MB，请拆分后导入'); return; }
+    var reader = new FileReader();
+    reader.onerror = function () { toast('文件读取失败，请重新选择'); };
+    reader.onload = function () {
+      try {
+        var text = decodeNote(reader.result).replace(/^\uFEFF/, '');
+        if (!text.trim()) { toast('这个文件没有文字'); return; }
+        if (text.indexOf('\u0000') !== -1) { toast('无法识别文本编码，请重新导出 TXT'); return; }
+        var input = $('inRaw');
+        input.value = input.value + (input.value ? '\n\n' : '') + text;
+        saveDraft();
+        input.focus();
+        toast('文字已加入草稿，请核对内容和日志日期后提交');
+      } catch (e) { toast('导入失败，请确认文件为 TXT 文本'); }
+    };
+    reader.readAsArrayBuffer(file);
+    return;
+  }
+  if (_batchItems.length + files.length > 50) {
+    toast('单次最多导入 50 篇，请分批选择');
+    files = files.slice(0, Math.max(0, 50 - _batchItems.length));
+  }
+  files.sort(function (a, b) { return String(a.name || '').localeCompare(String(b.name || ''), 'zh-CN'); });
+  var ok = [];
+  var errs = [];
+  Promise.all(files.map(function (f) {
+    return readTxtFile(f).then(function (item) { ok.push(item); }, function (err) { errs.push(err.message); });
+  })).then(function () {
+    if (ok.length) {
+      _batchItems = _batchItems.concat(ok);
+      renderBatchImport();
+      toast('已加入 ' + ok.length + ' 篇待导入' + (errs.length ? '（跳过 ' + errs.length + ' 个异常文件）' : '，核对日期后点「一键导入」'));
+    } else if (errs.length) {
+      toast(errs[0]);
+    }
+  });
 };
 
 /* ---- 紧凑情绪月历 ---- */
@@ -1831,9 +2014,7 @@ function askCopyText(res) {
   return lines.filter(Boolean).join("\n\n");
 }
 
-function renderAskResult(res) {
-  var box = $("askResult");
-  box.hidden = false;
+function buildAskResponseHtml(res) {
   var cov = res.coverage || {};
   var byId = {};
   (res.sources || []).forEach(function (s) { byId[s.id] = s; });
@@ -1841,13 +2022,15 @@ function renderAskResult(res) {
   (res.moodSources || []).forEach(function (ms) { moodByDate[ms.date] = ms.mood; });
   var scope = (cov.start || "最早") + " 至 " + (cov.end || "最新");
   var modeLabel = cov.mode === "empty" ? "无记录"
-    : (cov.mode === "advice_only" ? "结合提问与档案"
-      : (cov.mode === "moods_only" ? "仅自评心情"
-        : (cov.mode === "full" ? "完整覆盖" : "按相关性与时间抽样覆盖")));
+    : (cov.mode === "memory_chat" ? "结合记忆自由对话"
+      : (cov.mode === "advice_only" ? "结合提问与档案"
+        : (cov.mode === "moods_only" ? "仅自评心情"
+          : (cov.mode === "full" ? "完整覆盖" : "按相关性与时间抽样覆盖"))));
   var h = '<div class="ask-coverage">检索范围：' + esc(scope) +
     " · 已核对 " + esc(cov.examinedCount || 0) + " / " + esc(cov.totalInRange || 0) +
     " 篇日志" + (cov.moodCount ? ("，并检索 " + esc(cov.moodCount) + " 条每日心情") : "") +
     (cov.usedProfile ? " · 已参考个人档案" : "") +
+    (cov.eventCount ? (" · " + esc(cov.eventCount) + " 条重要事件") : "") +
     "（" + esc(modeLabel) + "）</div>";
 
   h += '<div class="ask-section"><h4>回答</h4><div class="ask-claim">' +
@@ -1901,11 +2084,30 @@ function renderAskResult(res) {
           esc(ms.date) + " " + esc(emoji + " " + ms.mood) + "</button>";
       }).join("") + "</div></div>";
   }
+  return h;
+}
+
+function renderAskResult(res) {
+  var box = $("askResult");
+  box.hidden = false;
+  var h = "";
+  if (_askTurns.length > 1) {
+    h += '<div class="ask-chat-thread">';
+    for (var i = 0; i < _askTurns.length - 1; i++) {
+      var t = _askTurns[i];
+      h += '<div class="ask-turn-user">' + esc(t.question || "").replace(/\n/g, "<br>") + "</div>";
+      h += '<div class="ask-turn-ai">' + esc((t.result && t.result.answer) || "").replace(/\n/g, "<br>") + "</div>";
+    }
+    var lastTurn = _askTurns[_askTurns.length - 1];
+    h += '<div class="ask-turn-user">' + esc((lastTurn && lastTurn.question) || "").replace(/\n/g, "<br>") + "</div>";
+    h += "</div>";
+  }
+  h += '<div class="ask-turn-latest">' + buildAskResponseHtml(res) + "</div>";
 
   h += '<div class="row" style="margin-top:10px">' +
     '<button type="button" class="btn ghost small" id="btnAskFollowup">接着追问</button>' +
     '<button type="button" class="btn ghost small" id="btnAskCopy">复制回答与建议</button>' +
-    '<button type="button" class="btn ghost small" id="btnAskClear">清空回答</button></div>';
+    '<button type="button" class="btn ghost small" id="btnAskClear">新对话 / 清空</button></div>';
 
   box.innerHTML = h;
   bindSourceLinks(box);
@@ -1936,6 +2138,7 @@ function renderAskResult(res) {
       box.hidden = true;
       box.innerHTML = "";
       _lastAsk = null;
+      _askTurns = [];
       setAskFollowup(null);
       clearLastAsk();
     };
@@ -1954,6 +2157,22 @@ function renderAskResult(res) {
 
 var _lastAsk = null;
 var _askFollowup = null;
+var _askTurns = [];
+
+function buildAskHistoryPayload(turns) {
+  var out = [];
+  (turns || []).slice(-8).forEach(function (t) {
+    if (t && t.question) out.push({ role: "user", content: t.question });
+    if (t && t.result && t.result.answer) {
+      out.push({
+        role: "assistant",
+        content: t.result.answer,
+        sourceIds: (t.result.sources || []).map(function (s) { return s.id; })
+      });
+    }
+  });
+  return out;
+}
 
 function saveLastAsk(payload) {
   if (typeof sessionStorage === "undefined") return;
@@ -1986,6 +2205,7 @@ function restoreLastAsk() {
     var saved = JSON.parse(sessionStorage.getItem("sg_ask_last") || "null");
     if (!saved || !saved.result) return;
     _lastAsk = saved;
+    _askTurns = Array.isArray(saved.turns) ? saved.turns.slice(-8) : [];
     if (saved.question) $("askQuestion").value = saved.question;
     if (saved.range) $("askRange").value = saved.range;
     if (saved.start) $("askStart").value = saved.start;
@@ -2020,7 +2240,7 @@ $("btnAskCancel").onclick = function () {
 
 $("btnAsk").onclick = function () {
   var q = ($("askQuestion").value || "").trim();
-  if (!q) { toast("请先输入想问日志的问题"); return; }
+  if (!q) { toast("请先输入想聊的内容"); return; }
   var rng = computeAskRange($("askRange").value, $("askStart").value, $("askEnd").value);
   var btn = $("btnAsk");
   var cancelBtn = $("btnAskCancel");
@@ -2030,35 +2250,40 @@ $("btnAsk").onclick = function () {
   btn.disabled = true;
   if (cancelBtn) cancelBtn.hidden = false;
   var t0 = Date.now();
-  $("askStatus").textContent = "正在检索与思考中…(0s)";
+  $("askStatus").textContent = "正在结合记忆思考…(0s)";
   clearInterval(_askTimer);
   _askTimer = setInterval(function () {
     var sec = Math.round((Date.now() - t0) / 1000);
-    $("askStatus").textContent = "正在检索与思考中…(" + sec + "s)";
+    $("askStatus").textContent = "正在结合记忆思考…(" + sec + "s)";
   }, 1000);
   _askCtrl = typeof AbortController !== "undefined" ? new AbortController() : null;
   var reqBody = { question: q, start: rng.start, end: rng.end };
   if (_askFollowup) reqBody.followup = _askFollowup;
+  var hist = buildAskHistoryPayload(_askTurns);
+  if (hist.length) reqBody.history = hist;
   api("POST", "/api/ask", reqBody, _askCtrl ? _askCtrl.signal : undefined).then(function (res) {
     $("askStatus").textContent = "";
+    _askTurns = _askTurns.concat([{ question: q, result: res }]).slice(-8);
     _lastAsk = {
       question: q,
       range: $("askRange").value,
       start: $("askStart").value,
       end: $("askEnd").value,
-      result: res
+      result: res,
+      turns: _askTurns
     };
     saveLastAsk(_lastAsk);
     setAskFollowup(null);
+    $("askQuestion").value = "";
     renderAskResult(res);
   }).catch(function (e) {
     $("askStatus").textContent = "";
     if (e && e.name === "AbortError") {
-      toast("已取消本次提问");
+      toast("已取消本次发送");
       return;
     }
     errBox.hidden = false;
-    errBox.textContent = e.message || "提问失败或响应超时，请稍后重试。";
+    errBox.textContent = e.message || "对话失败或响应超时，请稍后重试。";
   }).finally(function () {
     clearInterval(_askTimer);
     _askTimer = null;

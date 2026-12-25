@@ -784,3 +784,101 @@ textarea:focus, input:focus, select:focus { outline: none; box-shadow: 0 0 0 3px
 .streak-hist-item:last-child { border-bottom: none; }
 .streak-hist-tx { flex: 1; min-width: 0; font-size: 13px; }
 .streak-hist-note { font-size: 12.5px; color: var(--muted); margin-top: 2px; overflow-wrap: anywhere; }
+
+/* ---- 批量导入 TXT ---- */
+.batch-import-card { margin-top: 12px; }
+.batch-import-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 280px;
+  overflow-y: auto;
+  margin: 10px 0;
+}
+.batch-import-row {
+  display: grid;
+  grid-template-columns: 126px minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+  padding: 8px;
+  border: 1px solid var(--line, rgba(0, 0, 0, 0.1));
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.48);
+}
+.batch-import-row input[type="date"] {
+  width: 100%;
+  min-width: 0;
+  font-size: 13px;
+  padding: 5px 6px;
+}
+.batch-import-meta { min-width: 0; }
+.batch-import-name {
+  font-size: 13px;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.batch-import-preview {
+  font-size: 12px;
+  color: var(--muted, #666);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.batch-import-mode {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--ink, #222);
+  margin-top: 6px;
+}
+.batch-import-mode label {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  cursor: pointer;
+}
+@media (max-width: 480px) {
+  .batch-import-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .batch-import-row input[type="date"] {
+    grid-column: 1 / -1;
+    max-width: 165px;
+  }
+}
+
+/* ---- 自由多轮记忆对话 ---- */
+.ask-chat-thread {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 10px 0 12px;
+  padding-bottom: 10px;
+  border-bottom: 1px dashed var(--line, rgba(0, 0, 0, 0.12));
+}
+.ask-turn-user {
+  align-self: flex-end;
+  max-width: 86%;
+  padding: 8px 12px;
+  border-radius: 12px 12px 4px 12px;
+  background: rgba(58, 92, 118, 0.14);
+  color: var(--ink, #222);
+  font-size: 14px;
+  line-height: 1.55;
+  word-break: break-word;
+}
+.ask-turn-ai {
+  align-self: flex-start;
+  max-width: 92%;
+  padding: 8px 12px;
+  border-radius: 12px 12px 12px 4px;
+  background: rgba(255, 255, 255, 0.56);
+  border: 1px solid var(--line, rgba(0, 0, 0, 0.08));
+  color: var(--ink, #222);
+  font-size: 13.5px;
+  line-height: 1.6;
+  word-break: break-word;
+}

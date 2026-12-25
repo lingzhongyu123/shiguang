@@ -1456,6 +1456,94 @@ class EndpointFeatureTests(unittest.TestCase):
         self.assertEqual(len(after_del["history"]), 0)
         self.assertEqual(after_del["currentDays"], 3)
 
+    def test_open_topic_memory_chat_injects_profile_events_history_and_isolates_abstinence(self):
+        self.sqlite_conn.execute(
+            "INSERT INTO archive(section, text, status) VALUES('长期偏好', '喜欢山川徒步和深度思考', 'active')"
+        )
+        self.sqlite_conn.execute(
+            "INSERT INTO events(date, event_type, title, description, importance) VALUES('2026-10-12', 'research', '完成检索架构重构', '独立完成检索模块上线', 5)"
+        )
+        self.sqlite_conn.execute(
+            "INSERT INTO abstinences(start_date, end_date, days, note, active) VALUES('2026-12-01', '2026-12-05', 4, '私密戒色复发备注', 0)"
+        )
+        self.sqlite_conn.commit()
+        old_eid = self._insert_entry("2026-09-01", "在云南徒步时想明白了很多事", "# 云南徒步\n走在山里整个人很静。")
+
+        # Open-topic chat on an empty date range still answers grounded in profile & events
+        reply = json.dumps({
+            "answered": True,
+            "answer": "聊到旅行和独处，你一直喜欢山川徒步和深度思考，九月那次云南徒步也让你安静下来。",
+            "facts": [{"text": "九月记录过在云南徒步时整个人很静", "entry_ids": [old_eid]}],
+            "interpretations": [],
+            "advice": [],
+            "limitations": "",
+        }, ensure_ascii=False)
+        with patch.object(llm, "ask_glm", return_value=reply) as mock_chat:
+            res = self.client.post("/api/ask", json={
+                "question": "随便聊聊：你觉得周末一个人去爬山看海怎么样？",
+                "start": "2025-01-01",
+                "end": "2025-01-31",
+                "history": [
+                    {"role": "user", "content": "最近想放松一下", "sourceIds": [old_eid]},
+                    {"role": "assistant", "content": "可以聊聊你想怎么放松。", "sourceIds": [old_eid]},
+                ],
+            })
+        self.assertEqual(res.status_code, 200)
+        data = res.json()
+        self.assertTrue(data["answered"])
+        self.assertTrue(data["coverage"]["usedProfile"])
+        self.assertTrue(data["coverage"]["usedEvents"])
+        self.assertEqual(data["coverage"]["eventCount"], 1)
+        sent_prompt = mock_chat.call_args.args[0]
+        self.assertIn("喜欢山川徒步和深度思考", sent_prompt)
+        self.assertIn("完成检索架构重构", sent_prompt)
+        self.assertIn("最近想放松一下", sent_prompt)
+        self.assertIn(f"[日志 #{old_eid}]", sent_prompt)
+        # Abstinence private note must NEVER leak into AI chat prompt
+        self.assertNotIn("私密戒色复发备注", sent_prompt)
+
+    def test_batch_import_direct_dedup_and_queued_mode(self):
+        # 1. Direct import inserts entries and deduplicates repeated items
+        r1 = self.client.post("/api/batch-import", json={
+            "analyze": False,
+            "items": [
+                {"date": "2026-12-20", "raw": "第一篇备忘录正文"},
+                {"date": "2026-12-21", "raw": "第二篇备忘录正文"},
+                {"date": "2026-12-20", "raw": "第一篇备忘录正文"},
+            ],
+        })
+        self.assertEqual(r1.status_code, 200)
+        d1 = r1.json()
+        self.assertEqual(d1["mode"], "direct")
+        self.assertEqual(d1["created"], 2)
+        self.assertEqual(d1["skipped"], 1)
+        self.assertEqual(len(d1["entryIds"]), 2)
+
+        # Re-importing the exact same items skips all
+        r2 = self.client.post("/api/batch-import", json={
+            "analyze": False,
+            "items": [{"date": "2026-12-20", "raw": "第一篇备忘录正文"}],
+        })
+        self.assertEqual(r2.status_code, 200)
+        self.assertEqual(r2.json()["created"], 0)
+        self.assertEqual(r2.json()["skipped"], 1)
+
+        # 2. Queued AI mode creates jobs and invokes sequential batch runner
+        with patch.object(main, "_run_batch_jobs") as mock_runner:
+            r3 = self.client.post("/api/batch-import", json={
+                "analyze": True,
+                "items": [
+                    {"date": "2026-12-22", "raw": "需要分析的第三篇"},
+                    {"date": "2026-12-23", "raw": "需要分析的第四篇"},
+                ],
+            })
+        self.assertEqual(r3.status_code, 200)
+        d3 = r3.json()
+        self.assertEqual(d3["mode"], "queue")
+        self.assertEqual(d3["created"], 2)
+        self.assertEqual(len(d3["jobIds"]), 2)
+        mock_runner.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
