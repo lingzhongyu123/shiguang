@@ -234,8 +234,10 @@ _login_fails = {}  # ip -> (连续失败次数, 最近失败时间)
 
 
 @app.get("/api/health")
-def health():
+def health(response: Response):
     """无鉴权健康检查:keepalive 用它保持 Render 唤醒 + Supabase 不休眠(会真实连库)。"""
+    response.headers["Access-Control-Allow-Origin"] = "*"
+    response.headers["Cache-Control"] = "no-store"
     with db.db() as conn:
         with conn.cursor() as cur:
             cur.execute("SELECT 1")

@@ -21,8 +21,8 @@
   --good: #3A7D50;
   --good-soft: #E2EFE5;
   --radius: 12px;
-  --font-display: "Noto Serif SC", "Songti SC", serif;
-  --font-body: "Noto Sans SC", "PingFang SC", sans-serif;
+  --font-display: "Songti SC", "STSong", "Noto Serif CJK SC", "Noto Serif SC", serif;
+  --font-body: "HarmonyOS Sans SC", "PingFang SC", "MiSans", "Noto Sans CJK SC", "Noto Sans SC", "Microsoft YaHei", system-ui, sans-serif;
 }
 @media (prefers-color-scheme: dark) {
   :root:not(.light) {

@@ -101,19 +101,26 @@ jobs:
             <div class="box">
               <h1>拾光</h1>
               <p id="msg">正在唤醒服务器，请稍候…</p>
-              <button id="retry" type="button">立即重试</button>
+              <button id="retry" type="button">直接重试连接</button>
             </div>
             <script>
               var target = "https://shiguang-ryos.onrender.com";
+              var busy = false;
+              function openApp(){ location.replace(target); }
               function ping(){
+                if (busy) return;
+                busy = true;
                 var msg = document.getElementById("msg");
                 msg.textContent = "正在连接拾光服务器…";
-                fetch(target + "/api/health", { cache: "no-store" })
-                  .then(function(r){ if(r.ok) location.replace(target); else throw new Error(); })
-                  .catch(function(){ msg.textContent = "暂时未连上服务器（可能正在冷启动或网络不稳定），稍后自动重试…"; });
+                fetch(target + "/api/health?t=" + Date.now(), { mode: "no-cors", cache: "no-store" })
+                  .then(function(){ openApp(); })
+                  .catch(function(){
+                    busy = false;
+                    msg.textContent = "暂时未连上服务器（可能正在冷启动或网络不稳定），稍后自动重试…";
+                  });
               }
-              document.getElementById("retry").onclick = ping;
-              setInterval(ping, 6000);
+              document.getElementById("retry").onclick = openApp;
+              setInterval(ping, 4000);
               ping();
             </script>
           </body>
