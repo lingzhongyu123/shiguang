@@ -265,7 +265,7 @@ def output_budget(mode="", deep=False):
     return 16384 if mode in ("/只润色", "/快速") else 32768
 
 
-def call_glm(user_prompt, deep=False, on_preview=None, mode="", metrics=None, system_prompt=None):
+def call_glm(user_prompt, deep=False, on_preview=None, mode="", metrics=None, system_prompt=None, preview_field="polished"):
     started = time.monotonic()
     trace = uuid.uuid4().hex[:12]
     model = model_for(deep)
@@ -273,7 +273,8 @@ def call_glm(user_prompt, deep=False, on_preview=None, mode="", metrics=None, sy
     logger.warning('glm_start trace=%s model=%s deep=%s budget=%s', trace, model, deep, budget)
     async def bounded():
         try:
-            return await asyncio.wait_for(_call_glm(user_prompt, deep, trace, on_preview, mode, metrics, system_prompt), timeout=budget)
+            extra = {"preview_field": preview_field} if preview_field != "polished" else {}
+            return await asyncio.wait_for(_call_glm(user_prompt, deep, trace, on_preview, mode, metrics, system_prompt, **extra), timeout=budget)
         except asyncio.TimeoutError:
             raise LLMError("模型处理超时（%s，限时 %s 秒），原文已保存，可稍后重新处理" % (model, budget)) from None
     try:
@@ -285,7 +286,7 @@ def call_glm(user_prompt, deep=False, on_preview=None, mode="", metrics=None, sy
     return result
 
 
-async def _call_glm(user_prompt, deep=False, trace='', on_preview=None, mode='', metrics=None, system_prompt=None):
+async def _call_glm(user_prompt, deep=False, trace='', on_preview=None, mode='', metrics=None, system_prompt=None, preview_field='polished'):
     metrics = metrics if metrics is not None else {}
     key = config.DEEPSEEK_API_KEY or config.ZHIPU_API_KEY
     url = "https://api.deepseek.com/chat/completions" if config.DEEPSEEK_API_KEY else API_URL
@@ -326,7 +327,7 @@ async def _call_glm(user_prompt, deep=False, trace='', on_preview=None, mode='',
         try:
             async with httpx.AsyncClient(timeout=httpx.Timeout(remaining, connect=min(10.0, remaining))) as client:
                 if on_preview is not None:
-                    r = await collect_response(client, url, body, headers, on_preview, metrics)
+                    r = await collect_response(client, url, body, headers, on_preview, metrics, preview_field=preview_field)
                 else:
                     r = await client.post(url, json=body, headers=headers)
         except ValueError:
@@ -550,3 +551,14 @@ def build_ask_prompt(question, examined_entries, date_range, total_in_range,
 
 def ask_glm(user_prompt):
     return call_glm(user_prompt, deep=False, mode="/快速", system_prompt=ASK_SYSTEM_PROMPT)
+
+
+def ask_glm_stream(user_prompt, on_preview):
+    return call_glm(
+        user_prompt,
+        deep=False,
+        on_preview=on_preview,
+        mode="/快速",
+        system_prompt=ASK_SYSTEM_PROMPT,
+        preview_field="answer",
+    )

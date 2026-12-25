@@ -1626,6 +1626,40 @@ class EndpointFeatureTests(unittest.TestCase):
         r_webp = self.anon_client.get("/scenery/huangshan.webp")
         self.assertIn("immutable", r_webp.headers.get("cache-control", ""))
 
+    def test_ask_stream_emits_sse_preview_done_and_persists_thread(self):
+        from app import streaming
+        self.assertEqual(streaming.string_field_preview('{"answered": true, "answer": "你好\\n世界', 'answer'), "你好\n世界")
+        self.assertEqual(streaming.string_field_preview('{"answered": true, "facts": [{"answer": "嵌套忽略"}], "answer": "真回答', 'answer'), "真回答")
+        self.assertNotIn("llm_reply", main._ENTRY_COLS)
+
+        eid = self._insert_entry("2026-12-10", "流式测试口述", "# 流式测试\n今天去爬山。")
+
+        def fake_stream(_prompt, on_preview):
+            on_preview("正在想")
+            on_preview("正在想，你十二月十日去爬过山。")
+            return json.dumps({
+                "answered": True,
+                "answer": "正在想，你十二月十日去爬过山。",
+                "facts": [{"text": "十二月十日去爬山", "entry_ids": [eid]}],
+                "interpretations": [],
+                "advice": [],
+                "limitations": "",
+            }, ensure_ascii=False)
+
+        with patch.object(llm, "ask_glm_stream", side_effect=fake_stream):
+            r = self.client.post("/api/ask/stream", json={"question": "聊聊爬山", "save_thread": True})
+        self.assertEqual(r.status_code, 200)
+        self.assertIn("text/event-stream", r.headers.get("content-type", ""))
+        body = r.text
+        self.assertIn("event: preview", body)
+        self.assertIn("正在想，你十二月十日去爬过山。", body)
+        self.assertIn("event: done", body)
+        done_line = [ln for ln in body.split("event: done\n")[1].splitlines() if ln.startswith("data:")][0]
+        done_data = json.loads(done_line[5:].strip())
+        self.assertTrue(done_data["answered"])
+        self.assertEqual(done_data["sources"][0]["id"], eid)
+        self.assertIsInstance(done_data["threadId"], int)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

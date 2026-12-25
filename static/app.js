@@ -1238,15 +1238,23 @@ function renderPending() {
   }).join("");
   box.querySelectorAll("[data-ok]").forEach(function (b) {
     b.onclick = function () {
-      var p = state.pending.filter(function (x) { return String(x.id) === b.dataset.ok; })[0];
-      var sel = box.querySelector('select[data-pid="' + b.dataset.ok + '"]');
+      var pid = b.dataset.ok;
+      var p = state.pending.filter(function (x) { return String(x.id) === pid; })[0];
+      var sel = box.querySelector('select[data-pid="' + pid + '"]');
       var cat = sel ? sel.value : (p ? p.cat : "长期背景");
-      var text = box.querySelector('[data-memory-text="' + b.dataset.ok + '"]').value.trim();
+      var text = box.querySelector('[data-memory-text="' + pid + '"]').value.trim();
       if (!text) { toast("记忆内容不能为空"); return; }
-      api("POST", "/api/pending/" + b.dataset.ok + "/confirm", { cat: cat, text: text }).then(function () {
+      var prevPending = state.pending.slice();
+      state.pending = state.pending.filter(function (x) { return String(x.id) !== pid; });
+      renderPending();
+      toast("已并入「" + cat + "」");
+      api("POST", "/api/pending/" + pid + "/confirm", { cat: cat, text: text }).then(function () {
         refreshAll();
-        toast("已并入「" + cat + "」");
-      }).catch(function (err) { toast(err.message); });
+      }).catch(function (err) {
+        state.pending = prevPending;
+        renderPending();
+        toast("并入失败，已恢复：" + err.message);
+      });
     };
   });
   box.querySelectorAll("[data-merge]").forEach(function (b) {
@@ -1257,18 +1265,33 @@ function renderPending() {
       var cat = sel ? sel.value : "长期背景";
       var text = box.querySelector('[data-memory-text="' + pid + '"]').value.trim();
       if (!text) { toast("记忆内容不能为空"); return; }
+      var prevPending = state.pending.slice();
+      state.pending = state.pending.filter(function (x) { return String(x.id) !== pid; });
+      renderPending();
+      toast("已合并更新档案记忆");
       api("POST", "/api/pending/" + pid + "/confirm", { cat: cat, text: text, merge_archive_id: aid }).then(function () {
         refreshAll();
-        toast("已合并更新档案记忆");
-      }).catch(function (err) { toast(err.message); });
+      }).catch(function (err) {
+        state.pending = prevPending;
+        renderPending();
+        toast("合并失败，已恢复：" + err.message);
+      });
     };
   });
   box.querySelectorAll("[data-skip]").forEach(function (b) {
     b.onclick = function () {
-      api("POST", "/api/pending/" + b.dataset.skip + "/skip").then(function () {
+      var pid = b.dataset.skip;
+      var prevPending = state.pending.slice();
+      state.pending = state.pending.filter(function (x) { return String(x.id) !== pid; });
+      renderPending();
+      toast("已跳过");
+      api("POST", "/api/pending/" + pid + "/skip").then(function () {
         refreshAll();
-        toast("已跳过");
-      }).catch(function (err) { toast(err.message); });
+      }).catch(function (err) {
+        state.pending = prevPending;
+        renderPending();
+        toast("跳过失败，已恢复：" + err.message);
+      });
     };
   });
   bindSourceLinks(box);
@@ -1889,18 +1912,27 @@ function selectCalendarDate(dateStr) {
 }
 
 function saveMood(dateStr, mood) {
-  var current = state.moods[dateStr] || "";
-  var clear = !mood || mood === current;
+  var prev = state.moods[dateStr] || "";
+  var clear = !mood || mood === prev;
+  // 乐观更新：先立即高亮反馈，失败再回滚
+  if (clear) delete state.moods[dateStr];
+  else state.moods[dateStr] = mood;
+  renderCalendar();
+  renderLog();
+  toast(clear ? "已清除心情" : ("已记录心情：" + (MOOD_EMOJI[mood] || "") + " " + mood));
   var req = clear
     ? api("DELETE", "/api/moods/" + encodeURIComponent(dateStr))
     : api("PUT", "/api/moods/" + encodeURIComponent(dateStr), { mood: mood });
   return req.then(function (res) {
-    if (res.mood) state.moods[dateStr] = res.mood;
+    if (res && res.mood) state.moods[dateStr] = res.mood;
+    else if (res && res.mood === null) delete state.moods[dateStr];
+  }).catch(function (e) {
+    if (prev) state.moods[dateStr] = prev;
     else delete state.moods[dateStr];
     renderCalendar();
     renderLog();
-    toast(res.mood ? ("已记录心情：" + (MOOD_EMOJI[res.mood] || "") + " " + res.mood) : "已清除心情");
-  }).catch(function (e) { toast(e.message); });
+    toast("心情同步失败，已恢复：" + e.message);
+  });
 }
 
 function renderCalendar() {
@@ -2359,12 +2391,23 @@ if ($("btnAskDeleteThread")) {
     if (!_activeThreadId) return;
     if (typeof confirm === "function" && !confirm("删除这段对话记录？")) return;
     var tid = _activeThreadId;
+    var snapThreads = _chatThreads.slice();
+    var snapTurns = _askTurns.slice();
+    var snapLast = _lastAsk;
+    // 乐观删除：立即清屏并从下拉列表移除，失败时恢复
+    _chatThreads = _chatThreads.filter(function (t) { return t.id !== tid; });
+    resetAskChat();
+    toast("已删除对话");
     api("DELETE", "/api/chats/" + tid).then(function () {
-      resetAskChat();
       loadChatThreads();
-      toast("已删除对话");
     }).catch(function (err) {
-      toast("删除失败：" + (err.message || err));
+      _chatThreads = snapThreads;
+      _activeThreadId = tid;
+      _askTurns = snapTurns;
+      _lastAsk = snapLast;
+      renderChatThreadSelect();
+      if (snapLast && snapLast.result) renderAskResult(snapLast.result);
+      toast("删除失败，已恢复：" + (err.message || err));
     });
   };
 }
@@ -2451,6 +2494,100 @@ $("btnAskCancel").onclick = function () {
   if (_askCtrl) _askCtrl.abort();
 };
 
+function renderAskStreaming(question, previewText) {
+  var box = $("askResult");
+  if (!box) return;
+  box.hidden = false;
+  var h = '<div class="ask-chat-thread">';
+  for (var i = 0; i < _askTurns.length; i++) {
+    var t = _askTurns[i];
+    h += '<div class="ask-turn-user">' + esc(t.question || "").replace(/\n/g, "<br>") + "</div>";
+    h += '<div class="ask-turn-ai">' + esc((t.result && t.result.answer) || "").replace(/\n/g, "<br>") + "</div>";
+  }
+  h += '<div class="ask-turn-user">' + esc(question || "").replace(/\n/g, "<br>") + "</div>";
+  h += '<div class="ask-turn-ai ask-streaming" id="askStreamBubble">' +
+    (previewText
+      ? (esc(previewText).replace(/\n/g, "<br>") + '<span class="ask-cursor" aria-hidden="true"></span>')
+      : '<span class="hint">正在结合你的记忆思考…</span>') +
+    "</div></div>";
+  box.innerHTML = h;
+}
+
+function updateAskStreamBubble(previewText) {
+  var el = $("askStreamBubble");
+  if (!el) return;
+  el.innerHTML = esc(previewText).replace(/\n/g, "<br>") + '<span class="ask-cursor" aria-hidden="true"></span>';
+}
+
+function streamAsk(reqBody, signal, onPreview) {
+  var opt = {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "Accept": "text/event-stream, application/json" },
+    body: JSON.stringify(reqBody)
+  };
+  if (signal) opt.signal = signal;
+  return fetch("/api/ask/stream", opt).then(function (r) {
+    if (r.status === 401) { showLogin(); throw new Error("未登录"); }
+    if (!r.ok) {
+      return r.json().catch(function () { return {}; }).then(function (d) {
+        throw new Error(d.error || d.detail || ("请求失败 " + r.status));
+      });
+    }
+    var ct = (r.headers && r.headers.get) ? (r.headers.get("content-type") || "") : "";
+    if (!r.body || typeof r.body.getReader !== "function" || (ct && ct.indexOf("text/event-stream") === -1)) {
+      return r.json();
+    }
+    var reader = r.body.getReader();
+    var decoder = new TextDecoder("utf-8");
+    var buf = "";
+    var finalResult = null;
+    var streamErr = null;
+    function consumeBlocks(flush) {
+      var parts = buf.split("\n\n");
+      buf = flush ? "" : parts.pop();
+      parts.forEach(function (block) {
+        var evName = "message";
+        var dataLines = [];
+        block.split("\n").forEach(function (line) {
+          line = line.replace(/\r$/, "");
+          if (line.indexOf("event:") === 0) evName = line.slice(6).trim();
+          else if (line.indexOf("data:") === 0) dataLines.push(line.slice(5).trim());
+        });
+        if (!dataLines.length) return;
+        try {
+          var payload = JSON.parse(dataLines.join("\n"));
+          if (evName === "preview" && payload && typeof payload.text === "string" && onPreview) {
+            onPreview(payload.text);
+          } else if (evName === "done") {
+            finalResult = payload;
+          } else if (evName === "error") {
+            streamErr = new Error((payload && payload.detail) || "对话失败，请稍后重试");
+          }
+        } catch (e) {}
+      });
+    }
+    function pump() {
+      return reader.read().then(function (chunk) {
+        if (chunk.done) {
+          buf += decoder.decode();
+          consumeBlocks(true);
+          if (streamErr) throw streamErr;
+          if (!finalResult) throw new Error("流式连接意外中断，请重试");
+          return finalResult;
+        }
+        buf += decoder.decode(chunk.value, { stream: true });
+        consumeBlocks(false);
+        if (streamErr) {
+          try { reader.cancel(); } catch (e) {}
+          throw streamErr;
+        }
+        return pump();
+      });
+    }
+    return pump();
+  });
+}
+
 $("btnAsk").onclick = function () {
   var q = ($("askQuestion").value || "").trim();
   if (!q) { toast("请先输入想聊的内容"); return; }
@@ -2463,11 +2600,12 @@ $("btnAsk").onclick = function () {
   btn.disabled = true;
   if (cancelBtn) cancelBtn.hidden = false;
   var t0 = Date.now();
-  $("askStatus").textContent = "正在结合记忆思考…(0s)";
+  var gotPreview = false;
+  $("askStatus").textContent = "正在检索记忆…(0s)";
   clearInterval(_askTimer);
   _askTimer = setInterval(function () {
     var sec = Math.round((Date.now() - t0) / 1000);
-    $("askStatus").textContent = "正在结合记忆思考…(" + sec + "s)";
+    $("askStatus").textContent = (gotPreview ? "正在生成回复…" : "正在检索记忆…") + "(" + sec + "s)";
   }, 1000);
   _askCtrl = typeof AbortController !== "undefined" ? new AbortController() : null;
   var reqBody = { question: q, start: rng.start, end: rng.end, save_thread: true };
@@ -2475,7 +2613,13 @@ $("btnAsk").onclick = function () {
   if (_askFollowup) reqBody.followup = _askFollowup;
   var hist = buildAskHistoryPayload(_askTurns);
   if (hist.length) reqBody.history = hist;
-  api("POST", "/api/ask", reqBody, _askCtrl ? _askCtrl.signal : undefined).then(function (res) {
+  // 立即上屏用户气泡，不等接口返回
+  $("askQuestion").value = "";
+  renderAskStreaming(q, "");
+  streamAsk(reqBody, _askCtrl ? _askCtrl.signal : undefined, function (previewText) {
+    gotPreview = true;
+    updateAskStreamBubble(previewText);
+  }).then(function (res) {
     $("askStatus").textContent = "";
     if (res.threadId) {
       _activeThreadId = res.threadId;
@@ -2493,11 +2637,13 @@ $("btnAsk").onclick = function () {
     };
     saveLastAsk(_lastAsk);
     setAskFollowup(null);
-    $("askQuestion").value = "";
     renderAskResult(res);
     renderChatThreadSelect();
   }).catch(function (e) {
     $("askStatus").textContent = "";
+    $("askQuestion").value = q;
+    if (_askTurns.length) renderAskResult(_askTurns[_askTurns.length - 1].result);
+    else { $("askResult").hidden = true; $("askResult").innerHTML = ""; }
     if (e && e.name === "AbortError") {
       toast("已取消本次发送");
       return;

@@ -905,3 +905,24 @@ button, .btn, .tabs button, .cal-day, .mood-btn, .tl-card, summary {
 .pane[hidden] {
   content-visibility: hidden;
 }
+
+/* ---- 流式对话脉冲光标 ---- */
+.ask-streaming {
+  min-height: 22px;
+}
+.ask-cursor {
+  display: inline-block;
+  width: 2px;
+  height: 14px;
+  margin-left: 3px;
+  vertical-align: -2px;
+  background: var(--accent, #3A5A80);
+  animation: sgBlink 0.9s steps(2, start) infinite;
+}
+@keyframes sgBlink {
+  0%, 49% { opacity: 1; }
+  50%, 100% { opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ask-cursor { animation: none; }
+}

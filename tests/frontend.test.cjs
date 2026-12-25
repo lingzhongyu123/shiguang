@@ -639,3 +639,46 @@ test('applyBootstrap hydrates entries, calendar, chats, abstinence, and revisit 
   assert.equal(e('revisitCard').hidden,false);
   assert.equal(e('revisitDate').textContent,'2026-11-20');
 });
+
+test('optimistic mood update renders immediately and rolls back on failure',async ()=>{
+  let rejectReq;
+  const {context:c}=harness({
+    fetch:()=>new Promise((_,rej)=>{ rejectReq=rej; })
+  });
+  c.state.moods={'2026-12-25':'平静'};
+  const p=c.saveMood('2026-12-25','愉快');
+  // Updated synchronously BEFORE server responds
+  assert.equal(c.state.moods['2026-12-25'],'愉快');
+  rejectReq(new Error('网络断开'));
+  await p;
+  // Rolled back cleanly on failure
+  assert.equal(c.state.moods['2026-12-25'],'平静');
+});
+
+test('streamAsk parses SSE preview and done events incrementally',async ()=>{
+  const chunks=[
+    ': ok\n\nevent: preview\ndata: {"text":"先说第一句"}\n\n',
+    'event: preview\ndata: {"text":"先说第一句，再补第二句"}\n\n',
+    'event: done\ndata: {"answered":true,"answer":"先说第一句，再补第二句","facts":[],"interpretations":[],"advice":[],"sources":[],"moodSources":[],"coverage":{"mode":"memory_chat"}}\n\n'
+  ];
+  let idx=0;
+  const previews=[];
+  const {context:c}=harness({
+    fetch:async ()=>({
+      ok:true,status:200,
+      headers:{get:(k)=>k.toLowerCase()==='content-type'?'text/event-stream; charset=utf-8':''},
+      body:{
+        getReader:()=>({
+          read:async ()=>{
+            if (idx >= chunks.length) return {done:true,value:undefined};
+            return {done:false,value:new TextEncoder().encode(chunks[idx++])};
+          },
+          cancel:()=>{}
+        })
+      }
+    })
+  });
+  const res=await c.streamAsk({question:'你好'},null,(txt)=>previews.push(txt));
+  assert.deepEqual(previews,['先说第一句','先说第一句，再补第二句']);
+  assert.equal(res.answer,'先说第一句，再补第二句');
+});

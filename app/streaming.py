@@ -3,7 +3,7 @@ import json
 import asyncio
 
 
-def _body_start(text):
+def _body_start(text, field='polished'):
     """Walk complete top-level fields, never match nested keys or quoted examples."""
     decoder = json.JSONDecoder()
     pos = len(text) - len(text.lstrip())
@@ -19,7 +19,7 @@ def _body_start(text):
             if text[pos:pos+1] != ':': return None
             pos += 1
             while pos < len(text) and text[pos].isspace(): pos += 1
-            if key == 'polished':
+            if key == field:
                 return pos + 1 if text[pos:pos+1] == '"' else None
             _, pos = decoder.raw_decode(text, pos)
             while pos < len(text) and text[pos].isspace(): pos += 1
@@ -29,8 +29,8 @@ def _body_start(text):
         return None
 
 
-def polished_preview(text):
-    start = _body_start(text)
+def string_field_preview(text, field='polished'):
+    start = _body_start(text, field=field)
     if start is None:
         return ''
     i = start
@@ -50,7 +50,11 @@ def polished_preview(text):
         return ''
 
 
-async def collect_response(client, url, body, headers, callback, metrics):
+def polished_preview(text):
+    return string_field_preview(text, 'polished')
+
+
+async def collect_response(client, url, body, headers, callback, metrics, preview_field='polished'):
     import time
     started = time.monotonic()
     content = ''
@@ -83,7 +87,7 @@ async def collect_response(client, url, body, headers, callback, metrics):
             if token:
                 metrics.setdefault('first_content_seconds', round(time.monotonic()-started, 3))
                 content += token
-                preview = polished_preview(content)
+                preview = string_field_preview(content, preview_field)
                 if preview and preview != last_preview:
                     # Database preview writes must not block cancellation of the model call.
                     await asyncio.to_thread(callback, preview)

@@ -1,4 +1,5 @@
 from contextlib import asynccontextmanager
+import asyncio
 import json
 import os
 import threading
@@ -10,7 +11,7 @@ from datetime import datetime, timedelta
 import psycopg2.extras
 from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Request, Response
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import PlainTextResponse
+from fastapi.responses import PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -821,15 +822,22 @@ def _process_reprocess(jid, eid, expected_version, attempt=0):
 
 # ---------- entries ----------
 
+_ENTRY_COLS = (
+    "id,date,mode,raw,polished,summary,understanding,perspective,growth,takeaway,"
+    "advice,advice_refs,mempack,profile_delta,evidence,prompt_version,model,"
+    "created_at,processing_warning,derived_stale,content_version"
+)
+
+
 def _entries_with_events(conn, limit=500, offset=0, exact_date=""):
-    """limit=None 时不截断(备份导出必须全量); 按日记日期倒序排列，补写历史日期归回原位。"""
+    """limit=None 时不截断(备份导出必须全量); 显式列名跳过未用的大字段 llm_reply，减少数据库传输。"""
     with conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cur:
         if exact_date:
-            cur.execute("SELECT * FROM entries WHERE date=%s ORDER BY id DESC", (exact_date,))
+            cur.execute(f"SELECT {_ENTRY_COLS} FROM entries WHERE date=%s ORDER BY id DESC", (exact_date,))
         elif limit is not None:
-            cur.execute("SELECT * FROM entries ORDER BY date DESC, id DESC LIMIT %s OFFSET %s", (limit, offset))
+            cur.execute(f"SELECT {_ENTRY_COLS} FROM entries ORDER BY date DESC, id DESC LIMIT %s OFFSET %s", (limit, offset))
         else:
-            cur.execute("SELECT * FROM entries ORDER BY date DESC, id DESC")
+            cur.execute(f"SELECT {_ENTRY_COLS} FROM entries ORDER BY date DESC, id DESC")
         entries = [db.entry_to_dict(r) for r in cur.fetchall()]
         if exact_date or limit is not None:
             eids = [e["id"] for e in entries]
@@ -1002,7 +1010,7 @@ def memory_revisit(response: Response, previous: int = 0, another: bool = False)
 def get_entry(eid: int):
     with db.db() as conn:
         with conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cur:
-            cur.execute("SELECT * FROM entries WHERE id=%s", (eid,))
+            cur.execute(f"SELECT {_ENTRY_COLS} FROM entries WHERE id=%s", (eid,))
             row = cur.fetchone()
             if not row:
                 raise HTTPException(status_code=404, detail="日志不存在")
@@ -2130,8 +2138,7 @@ def _sanitize_ask_history(raw_history):
     return turns, list(dict.fromkeys(source_ids))[-16:]
 
 
-@app.post("/api/ask", dependencies=[Depends(auth.require_login)])
-def ask_journals(body: AskBody):
+def _prepare_ask(body: AskBody):
     question = (body.question or "").strip()
     if not question:
         raise HTTPException(status_code=400, detail="请输入想聊的内容")
@@ -2208,25 +2215,27 @@ def ask_journals(body: AskBody):
             and _is_narrow_history_lookup(question)
         ):
             return {
-                "answered": False,
-                "answer": "在所选日期范围内还没有找到可检索的日志或每日心情记录。",
-                "facts": [],
-                "interpretations": [],
-                "advice": [],
-                "sources": [],
-                "moodSources": [],
-                "limitations": "所选范围内没有日志与自评心情，未调用分析。",
-                "coverage": {
-                    "start": start,
-                    "end": end,
-                    "examinedCount": 0,
-                    "totalInRange": 0,
-                    "moodCount": 0,
-                    "eventCount": 0,
-                    "usedProfile": False,
-                    "usedEvents": False,
-                    "mode": "empty",
-                },
+                "short_circuit": {
+                    "answered": False,
+                    "answer": "在所选日期范围内还没有找到可检索的日志或每日心情记录。",
+                    "facts": [],
+                    "interpretations": [],
+                    "advice": [],
+                    "sources": [],
+                    "moodSources": [],
+                    "limitations": "所选范围内没有日志与自评心情，未调用分析。",
+                    "coverage": {
+                        "start": start,
+                        "end": end,
+                        "examinedCount": 0,
+                        "totalInRange": 0,
+                        "moodCount": 0,
+                        "eventCount": 0,
+                        "usedProfile": False,
+                        "usedEvents": False,
+                        "mode": "empty",
+                    },
+                }
             }
         mood_by_date = {m["date"]: m["mood"] for m in mood_rows}
         entry_dates_with_entries = {r["date"] for r in rows if r["date"]}
@@ -2255,14 +2264,30 @@ def ask_journals(body: AskBody):
         profile_sections=profile_sections, unselected_summaries=unselected_summaries,
         keywords=kws, followup=followup, events=events_rows, history=history,
     )
-    try:
-        reply = llm.ask_glm(prompt)
-    except llm.LLMError as exc:
-        msg = str(exc)
-        raise HTTPException(status_code=504 if "超时" in msg else 502, detail=msg)
-    result = parser.parse_ask_result(reply, allowed_entries, allowed_moods=mood_by_date)
+    return {
+        "question": question,
+        "start": start,
+        "end": end,
+        "prompt": prompt,
+        "allowed_entries": allowed_entries,
+        "mood_by_date": mood_by_date,
+        "examined": examined,
+        "total_in_range": total_in_range,
+        "mood_rows": mood_rows,
+        "events_rows": events_rows,
+        "has_profile": has_profile,
+        "is_advice": is_advice,
+    }
+
+
+def _finalize_ask(body: AskBody, ctx: dict, reply: str):
+    result = parser.parse_ask_result(reply, ctx["allowed_entries"], allowed_moods=ctx["mood_by_date"])
+    total_in_range = ctx["total_in_range"]
+    mood_rows = ctx["mood_rows"]
+    examined = ctx["examined"]
+    events_rows = ctx["events_rows"]
     if total_in_range == 0 and not mood_rows:
-        cov_mode = "advice_only" if is_advice else "memory_chat"
+        cov_mode = "advice_only" if ctx["is_advice"] else "memory_chat"
     elif total_in_range == 0:
         cov_mode = "moods_only"
     elif len(examined) == total_in_range:
@@ -2270,18 +2295,19 @@ def ask_journals(body: AskBody):
     else:
         cov_mode = "sampled"
     result["coverage"] = {
-        "start": start,
-        "end": end,
+        "start": ctx["start"],
+        "end": ctx["end"],
         "examinedCount": len(examined),
         "totalInRange": total_in_range,
         "moodCount": len(mood_rows),
         "eventCount": len(events_rows),
-        "usedProfile": has_profile,
+        "usedProfile": ctx["has_profile"],
         "usedEvents": bool(events_rows),
         "mode": cov_mode,
     }
     if body.save_thread or body.thread_id is not None:
         now_str = datetime.now(dates.SHANGHAI).strftime("%Y-%m-%d %H:%M:%S")
+        question = ctx["question"]
         thread_title = _chat_title_from_text(question)
         meta = {
             "answered": result.get("answered", True),
@@ -2323,6 +2349,74 @@ def ask_journals(body: AskBody):
         result["threadId"] = tid
         result["threadTitle"] = thread_title
     return result
+
+
+@app.post("/api/ask", dependencies=[Depends(auth.require_login)])
+def ask_journals(body: AskBody):
+    ctx = _prepare_ask(body)
+    if "short_circuit" in ctx:
+        return ctx["short_circuit"]
+    try:
+        reply = llm.ask_glm(ctx["prompt"])
+    except llm.LLMError as exc:
+        msg = str(exc)
+        raise HTTPException(status_code=504 if "超时" in msg else 502, detail=msg)
+    return _finalize_ask(body, ctx, reply)
+
+
+def _sse(event, payload):
+    return f"event: {event}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
+
+
+@app.post("/api/ask/stream", dependencies=[Depends(auth.require_login)])
+async def ask_journals_stream(body: AskBody):
+    ctx = await asyncio.to_thread(_prepare_ask, body)
+    if "short_circuit" in ctx:
+        async def immediate():
+            yield _sse("done", ctx["short_circuit"])
+        return StreamingResponse(
+            immediate(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
+    loop = asyncio.get_running_loop()
+    queue = asyncio.Queue()
+
+    def worker():
+        last_sent = ""
+        def on_preview(text):
+            nonlocal last_sent
+            if text and text != last_sent:
+                last_sent = text
+                loop.call_soon_threadsafe(queue.put_nowait, ("preview", {"text": text}))
+        try:
+            reply = llm.ask_glm_stream(ctx["prompt"], on_preview)
+            result = _finalize_ask(body, ctx, reply)
+            loop.call_soon_threadsafe(queue.put_nowait, ("done", result))
+        except llm.LLMError as exc:
+            loop.call_soon_threadsafe(queue.put_nowait, ("error", {"detail": str(exc)}))
+        except Exception:
+            loop.call_soon_threadsafe(queue.put_nowait, ("error", {"detail": "对话服务暂时异常，请稍后重试"}))
+        finally:
+            loop.call_soon_threadsafe(queue.put_nowait, None)
+
+    threading.Thread(target=worker, daemon=True).start()
+
+    async def event_gen():
+        yield ": ok\n\n"
+        while True:
+            item = await queue.get()
+            if item is None:
+                break
+            ev, payload = item
+            yield _sse(ev, payload)
+
+    return StreamingResponse(
+        event_gen(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 # ---------- export / import ----------
