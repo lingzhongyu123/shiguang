@@ -1,0 +1,165 @@
+name: android-build
+
+on:
+  workflow_dispatch:
+    inputs:
+      app_name:
+        description: 'App display name'
+        required: false
+        default: '拾光'
+      app_id:
+        description: 'Android package name'
+        required: false
+        default: 'com.lingzhongyu.shiguang'
+      server_url:
+        description: 'Live web app URL'
+        required: false
+        default: 'https://shiguang-ryos.onrender.com'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/android-build.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-apk-build
+  cancel-in-progress: true
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Prepare Capacitor project
+        env:
+          APP_NAME: ${{ github.event.inputs.app_name || '拾光' }}
+          APP_ID: ${{ github.event.inputs.app_id || 'com.lingzhongyu.shiguang' }}
+          SERVER_URL: ${{ github.event.inputs.server_url || 'https://shiguang-ryos.onrender.com' }}
+        run: |
+          mkdir -p /tmp/shiguang-apk/www
+          cp static/icon512.png /tmp/shiguang-apk/www/icon512.png
+          cat > /tmp/shiguang-apk/www/index.html <<'HTML'
+          <!doctype html>
+          <html lang="zh-CN">
+          <head><meta charset="utf-8"><title>拾光</title></head>
+          <body style="background:#F7F5F1;font-family:sans-serif;text-align:center;padding-top:40vh;color:#333;">
+            正在打开拾光…
+          </body>
+          </html>
+          HTML
+
+          cd /tmp/shiguang-apk
+          npm init -y
+          npm install --no-audit --no-fund @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6
+
+          python3 - <<'PY'
+          import json, os, urllib.parse
+          url = os.environ["SERVER_URL"].rstrip("/")
+          host = urllib.parse.urlparse(url).hostname or "shiguang-ryos.onrender.com"
+          cfg = {
+              "appId": os.environ["APP_ID"],
+              "appName": os.environ["APP_NAME"],
+              "webDir": "www",
+              "server": {
+                  "url": url,
+                  "cleartext": False,
+                  "allowNavigation": [host],
+              },
+              "android": {
+                  "backgroundColor": "#F7F5F1",
+                  "allowMixedContent": False,
+              },
+          }
+          with open("capacitor.config.json", "w", encoding="utf-8") as f:
+              json.dump(cfg, f, ensure_ascii=False, indent=2)
+          PY
+
+          npx cap add android
+          npx cap sync android
+
+      - name: Apply app icon and display name
+        env:
+          APP_NAME: ${{ github.event.inputs.app_name || '拾光' }}
+          APP_ID: ${{ github.event.inputs.app_id || 'com.lingzhongyu.shiguang' }}
+        run: |
+          python3 -m pip install --quiet pillow
+          python3 - <<'PY'
+          import os, xml.etree.ElementTree as ET
+          from PIL import Image
+
+          src = "static/icon512.png"
+          res = "/tmp/shiguang-apk/android/app/src/main/res"
+          sizes = {
+              "mipmap-mdpi": (48, 108),
+              "mipmap-hdpi": (72, 162),
+              "mipmap-xhdpi": (96, 216),
+              "mipmap-xxhdpi": (144, 288),
+              "mipmap-xxxhdpi": (192, 432),
+          }
+          with Image.open(src) as raw:
+              base = raw.convert("RGBA")
+              for folder, (legacy, fg) in sizes.items():
+                  d = os.path.join(res, folder)
+                  os.makedirs(d, exist_ok=True)
+                  # Legacy square and round icons
+                  sq = base.resize((legacy, legacy), Image.Resampling.LANCZOS)
+                  sq.save(os.path.join(d, "ic_launcher.png"), "PNG")
+                  sq.save(os.path.join(d, "ic_launcher_round.png"), "PNG")
+                  # Adaptive icon foreground (centered with safe padding)
+                  canvas = Image.new("RGBA", (fg, fg), (247, 245, 241, 255))
+                  inner = int(fg * 0.68)
+                  ico = base.resize((inner, inner), Image.Resampling.LANCZOS)
+                  off = (fg - inner) // 2
+                  canvas.paste(ico, (off, off), ico)
+                  canvas.save(os.path.join(d, "ic_launcher_foreground.png"), "PNG")
+
+          # Set solid adaptive background color matching #F7F5F1
+          bg_path = os.path.join(res, "values", "ic_launcher_background.xml")
+          os.makedirs(os.path.dirname(bg_path), exist_ok=True)
+          with open(bg_path, "w", encoding="utf-8") as f:
+              f.write('<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <color name="ic_launcher_background">#F7F5F1</color>\n</resources>\n')
+
+          # Update strings.xml display name
+          strings_path = os.path.join(res, "values", "strings.xml")
+          tree = ET.parse(strings_path)
+          root = tree.getroot()
+          name = os.environ["APP_NAME"]
+          for el in root.findall("string"):
+              if el.attrib.get("name") in ("app_name", "title_activity_main"):
+                  el.text = name
+          tree.write(strings_path, encoding="utf-8", xml_declaration=True)
+          PY
+
+      - name: Build debug APK
+        run: |
+          cd /tmp/shiguang-apk/android
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+          ls -lh app/build/outputs/apk/debug/app-debug.apk
+          cp app/build/outputs/apk/debug/app-debug.apk /tmp/shiguang.apk
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: shiguang-apk
+          path: /tmp/shiguang.apk
+          retention-days: 30
