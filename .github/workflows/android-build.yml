@@ -237,6 +237,7 @@ jobs:
           import android.graphics.Color;
           import android.net.Uri;
           import android.os.Bundle;
+          import android.webkit.CookieManager;
           import android.webkit.WebView;
           import android.widget.Toast;
           import androidx.core.view.WindowCompat;
@@ -257,7 +258,24 @@ jobs:
                   if (ctrl != null) {{
                       ctrl.setAppearanceLightStatusBars(true);
                   }}
+                  CookieManager cm = CookieManager.getInstance();
+                  cm.setAcceptCookie(true);
+                  if (getBridge() != null && getBridge().getWebView() != null) {{
+                      cm.setAcceptThirdPartyCookies(getBridge().getWebView(), true);
+                  }}
                   captureShare(getIntent());
+              }}
+
+              @Override
+              public void onPause() {{
+                  super.onPause();
+                  CookieManager.getInstance().flush();
+              }}
+
+              @Override
+              public void onStop() {{
+                  super.onStop();
+                  CookieManager.getInstance().flush();
               }}
 
               @Override
