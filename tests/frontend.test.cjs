@@ -616,3 +616,26 @@ test('apk hooks handle incoming share text and smart back button',()=>{
   assert.match(e('inRaw').value,/已有草稿\n\n从备忘录分享的一段话/);
   assert.equal(c.window.__sgHandleBack(),false);
 });
+
+test('applyBootstrap hydrates entries, calendar, chats, abstinence, and revisit in one pass',()=>{
+  const {context:c,element:e}=harness();
+  c.applyBootstrap({
+    entries:[{id:7,date:'2026-12-20',polished:'# 单次加载\n首屏聚合数据。'}],
+    hasMoreEntries:false,
+    pending:[],
+    profile:{sections:{},items:[]},
+    events:[],
+    moods:{byDate:{'2026-12-20':'愉快'}},
+    calendar:{month:'2026-12',entryCounts:{'2026-12-20':1},moods:{'2026-12-20':'愉快'}},
+    abstinence:{active:null,currentDays:0,bestDays:0,totalRelapses:0,history:[]},
+    jobs:[],
+    chats:[{id:3,title:'聊山川',updatedAt:'2026-12-20 12:00:00',messageCount:4}],
+    revisit:{id:2,date:'2026-11-20',excerpt:'# 过去\n那年今日。',summary:'那年今日摘要'}
+  },60);
+  assert.equal(c.state.entries.length,1);
+  assert.equal(c.state.moods['2026-12-20'],'愉快');
+  assert.match(e('logList').innerHTML,/单次加载/);
+  assert.match(e('askThreadSelect').innerHTML,/聊山川/);
+  assert.equal(e('revisitCard').hidden,false);
+  assert.equal(e('revisitDate').textContent,'2026-11-20');
+});

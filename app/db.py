@@ -1,10 +1,12 @@
 import json
 import os
 import threading
+import time
 from contextlib import contextmanager
 
 import psycopg2
 import psycopg2.extras
+import psycopg2.pool
 
 from . import config
 
@@ -170,26 +172,101 @@ MIGRATIONS = [
     "ALTER TABLE jobs ADD COLUMN IF NOT EXISTS target_entry_id INTEGER",
     "ALTER TABLE jobs ADD COLUMN IF NOT EXISTS expected_version INTEGER",
     "ALTER TABLE jobs ADD COLUMN IF NOT EXISTS worker_id TEXT DEFAULT ''",
+    "CREATE INDEX IF NOT EXISTS idx_entries_date_id ON entries(date DESC, id DESC)",
+    "CREATE INDEX IF NOT EXISTS idx_events_source_entry ON events(source_entry)",
+    "CREATE INDEX IF NOT EXISTS idx_events_imp_date ON events(importance DESC, date DESC, id DESC)",
+    "CREATE INDEX IF NOT EXISTS idx_jobs_status_created ON jobs(status, created_at DESC)",
+    "CREATE INDEX IF NOT EXISTS idx_jobs_target_entry ON jobs(target_entry_id)",
+    "CREATE INDEX IF NOT EXISTS idx_pending_status_id ON pending_memories(status, id DESC)",
+    "CREATE INDEX IF NOT EXISTS idx_chat_messages_thread_id ON chat_messages(thread_id, id)",
+    "CREATE INDEX IF NOT EXISTS idx_abstinences_active_end ON abstinences(active DESC, end_date DESC, id DESC)",
 ]
+
+_POOL_LOCK = threading.Lock()
+_POOL = None
+_CONN_LAST_USED = {}
+
+
+def _get_pool():
+    global _POOL
+    if _POOL is not None:
+        return _POOL
+    if not config.DATABASE_URL:
+        raise RuntimeError("未配置 DATABASE_URL(Supabase PostgreSQL 连接串)")
+    with _POOL_LOCK:
+        if _POOL is None:
+            last = None
+            for i in range(3):
+                try:
+                    _POOL = psycopg2.pool.ThreadedConnectionPool(
+                        1, 10, dsn=config.DATABASE_URL, connect_timeout=15,
+                        keepalives=1, keepalives_idle=30, keepalives_interval=10, keepalives_count=3,
+                    )
+                    break
+                except psycopg2.OperationalError as e:
+                    last = e
+                    time.sleep(1 + i)
+            if _POOL is None:
+                raise last
+    return _POOL
+
+
+def close_pool():
+    global _POOL
+    with _POOL_LOCK:
+        if _POOL is not None:
+            try:
+                _POOL.closeall()
+            except Exception:
+                pass
+            _POOL = None
+            _CONN_LAST_USED.clear()
 
 
 def connect():
     if not config.DATABASE_URL:
         raise RuntimeError("未配置 DATABASE_URL(Supabase PostgreSQL 连接串)")
-    import time
     last = None
     for i in range(3):  # 网络抖动重试
         try:
-            return psycopg2.connect(config.DATABASE_URL, connect_timeout=15)
+            return psycopg2.connect(
+                config.DATABASE_URL, connect_timeout=15,
+                keepalives=1, keepalives_idle=30, keepalives_interval=10, keepalives_count=3,
+            )
         except psycopg2.OperationalError as e:
             last = e
             time.sleep(1 + i)
     raise last
 
 
+def _acquire_conn():
+    pool = _get_pool()
+    conn = pool.getconn()
+    broken = bool(conn.closed)
+    if not broken:
+        last_used = _CONN_LAST_USED.get(id(conn), 0.0)
+        if last_used and (time.monotonic() - last_used) > 45.0:
+            try:
+                with conn.cursor() as cur:
+                    cur.execute("SELECT 1")
+                conn.rollback()
+            except Exception:
+                broken = True
+    if broken:
+        try:
+            pool.putconn(conn, close=True)
+        except Exception:
+            pass
+        _CONN_LAST_USED.pop(id(conn), None)
+        conn = connect()
+        return conn, False
+    return conn, True
+
+
 @contextmanager
 def db():
-    conn = connect()
+    conn, from_pool = _acquire_conn()
+    discard = False
     try:
         global _INIT_DONE
         if not _INIT_DONE:
@@ -207,6 +284,7 @@ def db():
                         try:
                             with conn.cursor() as cur:
                                 cur.execute(VECTOR_SCHEMA, {"dim": config.EMBED_DIM})
+                            conn.commit()
                             VECTOR_OK = True
                         except Exception:
                             conn.rollback()
@@ -214,8 +292,37 @@ def db():
                     _INIT_DONE = True
         yield conn
         conn.commit()
+    except Exception:
+        try:
+            if not conn.closed:
+                conn.rollback()
+            else:
+                discard = True
+        except Exception:
+            discard = True
+        raise
     finally:
-        conn.close()
+        if from_pool and _POOL is not None:
+            if discard or conn.closed:
+                _CONN_LAST_USED.pop(id(conn), None)
+                try:
+                    _POOL.putconn(conn, close=True)
+                except Exception:
+                    pass
+            else:
+                _CONN_LAST_USED[id(conn)] = time.monotonic()
+                try:
+                    _POOL.putconn(conn)
+                except Exception:
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+        else:
+            try:
+                conn.close()
+            except Exception:
+                pass
 
 
 _INIT_LOCK = threading.Lock()

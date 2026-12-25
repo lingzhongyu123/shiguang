@@ -1599,6 +1599,33 @@ class EndpointFeatureTests(unittest.TestCase):
         self.assertEqual(self.client.get(f"/api/chats/{tid}").status_code, 404)
         self.assertEqual(self.client.get("/api/chats").json(), [])
 
+    def test_bootstrap_aggregates_startup_data_and_static_cache_headers(self):
+        self.assertEqual(self.anon_client.get("/api/bootstrap").status_code, 401)
+        eid = self._insert_entry("2026-12-01", "十二月初口述", "# 十二月\n今天散步。")
+        self.client.put("/api/moods/2026-12-01", json={"mood": "愉快"})
+        self.sqlite_conn.execute("INSERT INTO archive(section, text, status) VALUES('长期偏好', '喜欢早起', 'active')")
+        self.sqlite_conn.execute("INSERT INTO chat_threads(title) VALUES('旧对话')")
+        self.sqlite_conn.commit()
+
+        r = self.client.get("/api/bootstrap?limit=20&month=2026-12")
+        self.assertEqual(r.status_code, 200)
+        d = r.json()
+        for key in ("profile", "entries", "hasMoreEntries", "pending", "events", "moods", "calendar", "abstinence", "jobs", "chats", "revisit"):
+            self.assertIn(key, d)
+        self.assertEqual(len(d["entries"]), 1)
+        self.assertEqual(d["entries"][0]["id"], eid)
+        self.assertEqual(d["moods"]["byDate"]["2026-12-01"], "愉快")
+        self.assertEqual(d["calendar"]["entryCounts"]["2026-12-01"], 1)
+        self.assertEqual(len(d["chats"]), 1)
+
+        # Static caching headers: HTML no-cache, scenery & versioned assets immutable long-cache
+        r_html = self.anon_client.get("/")
+        self.assertEqual(r_html.headers.get("cache-control"), "no-cache")
+        r_js = self.anon_client.get("/app.js?v=40")
+        self.assertIn("immutable", r_js.headers.get("cache-control", ""))
+        r_webp = self.anon_client.get("/scenery/huangshan.webp")
+        self.assertIn("immutable", r_webp.headers.get("cache-control", ""))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -892,3 +892,16 @@ textarea:focus, input:focus, select:focus { outline: none; box-shadow: 0 0 0 3px
   min-width: 0;
   font-size: 13px;
 }
+
+/* ---- 移动端触控与渲染流畅度优化 ---- */
+button, .btn, .tabs button, .cal-day, .mood-btn, .tl-card, summary {
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+.tl-track {
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-x: contain;
+}
+.pane[hidden] {
+  content-visibility: hidden;
+}

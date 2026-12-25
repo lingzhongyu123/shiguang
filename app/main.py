@@ -9,6 +9,7 @@ from datetime import datetime, timedelta
 
 import psycopg2.extras
 from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Request, Response
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -64,19 +65,25 @@ async def lifespan(_app):
                     )
         except Exception:
             pass
+        db.close_pool()
 
 
 app = FastAPI(title="拾光", lifespan=lifespan)
+app.add_middleware(GZipMiddleware, minimum_size=600)
 
 
 @app.middleware("http")
-async def no_cache_html(request, call_next):
-    """入口 HTML 不缓存(静态 js/css 靠 ?v= 版本号失效):
-    手机浏览器/运营 商代理缓存 index.html 会让用户永远看到旧版应用。"""
+async def cache_headers(request, call_next):
+    """入口 HTML 不缓存；版本化静态 JS/CSS 与风景 WebP 长缓存，减少手机端重复下载。"""
     resp = await call_next(request)
     ct = resp.headers.get("content-type", "")
+    path = request.url.path
     if "text/html" in ct:
         resp.headers["Cache-Control"] = "no-cache"
+    elif path.startswith("/scenery/") or path in ("/icon192.png", "/icon512.png"):
+        resp.headers["Cache-Control"] = "public, max-age=2592000, immutable"
+    elif (path.endswith(".js") or path.endswith(".css")) and request.url.query:
+        resp.headers["Cache-Control"] = "public, max-age=31536000, immutable"
     return resp
 
 STATIC = os.path.join(os.path.dirname(os.path.dirname(__file__)), "static")
@@ -1435,25 +1442,122 @@ def delete_todo(tid: int):
 
 # ---------- profile ----------
 
+def _build_profile(conn):
+    prof = db.archive_sections(conn)
+    all_srcs = list({int(sid) for item in prof["items"] for sid in (item.get("sources") or []) if sid is not None})
+    by_id = {}
+    if all_srcs:
+        with conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cur:
+            cur.execute("SELECT id, date, polished, summary FROM entries WHERE id = ANY(%s)", (all_srcs,))
+            by_id = {r["id"]: r for r in cur.fetchall()}
+    for item in prof["items"]:
+        srcs = item.get("sources") or []
+        item["evidence"] = [
+            {"id": sid, "date": by_id[sid]["date"],
+             "title": ((by_id[sid]["polished"] or by_id[sid]["summary"] or "")
+                       .strip().split("\n")[0][:50])}
+            for sid in srcs if sid in by_id]
+    return prof
+
+
 @app.get("/api/profile", dependencies=[Depends(auth.require_login)])
 def get_profile():
     with db.db() as conn:
-        prof = db.archive_sections(conn)
-        # 证据链:一次批量查出所有关联日志(消除 N+1 查询)
-        all_srcs = list({int(sid) for item in prof["items"] for sid in (item.get("sources") or []) if sid is not None})
-        by_id = {}
-        if all_srcs:
-            with conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cur:
-                cur.execute("SELECT id, date, polished, summary FROM entries WHERE id = ANY(%s)", (all_srcs,))
-                by_id = {r["id"]: r for r in cur.fetchall()}
-        for item in prof["items"]:
-            srcs = item.get("sources") or []
-            item["evidence"] = [
-                {"id": sid, "date": by_id[sid]["date"],
-                 "title": ((by_id[sid]["polished"] or by_id[sid]["summary"] or "")
-                           .strip().split("\n")[0][:50])}
-                for sid in srcs if sid in by_id]
-        return prof
+        return _build_profile(conn)
+
+
+@app.get("/api/bootstrap", dependencies=[Depends(auth.require_login)])
+def get_bootstrap(response: Response, limit: int = 60, month: str = "", previous_revisit: int = 0):
+    """一次连接打包首屏所需全部数据，将启动阶段的多次网络往返合并为 1 次。"""
+    response.headers["Cache-Control"] = "private, no-store"
+    limit = max(1, min(500, limit))
+    today = dates.today()
+    target_month = _valid_month(month.strip()) if month else today[:7]
+    if not target_month:
+        target_month = today[:7]
+    prefix = target_month + "-%"
+
+    with db.db() as conn:
+        profile = _build_profile(conn)
+        entries = _entries_with_events(conn, limit=limit, offset=0)
+        with conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cur:
+            _reap_stale_jobs(cur)
+            cur.execute(
+                "SELECT id,status,stage,error,raw,mode,date,target_entry_id,created_at FROM jobs"
+                " WHERE status IN ('queued','running','failed') ORDER BY created_at DESC"
+            )
+            jobs = [dict(r) for r in cur.fetchall()]
+            cur.execute("SELECT * FROM pending_memories WHERE status='pending' ORDER BY id DESC")
+            pending = [db.pending_to_dict(r) for r in cur.fetchall()]
+            cur.execute("SELECT * FROM events ORDER BY date DESC, importance DESC LIMIT 500")
+            events = [db.event_to_dict(r) for r in cur.fetchall()]
+            cur.execute("SELECT date, mood, updated_at FROM daily_moods ORDER BY date DESC")
+            mood_items = [db.mood_to_dict(r) for r in cur.fetchall()]
+            cur.execute("SELECT date, COUNT(*) AS cnt FROM entries WHERE date LIKE %s GROUP BY date ORDER BY date", (prefix,))
+            entry_counts = {r["date"]: int(r["cnt"]) for r in cur.fetchall()}
+            cur.execute(
+                "SELECT t.id, t.title, t.created_at, t.updated_at,"
+                " (SELECT COUNT(*) FROM chat_messages m WHERE m.thread_id = t.id) AS msg_count"
+                " FROM chat_threads t ORDER BY t.updated_at DESC, t.id DESC LIMIT 50"
+            )
+            chats = [
+                {
+                    "id": int(r["id"]),
+                    "title": r["title"],
+                    "createdAt": r["created_at"],
+                    "updatedAt": r["updated_at"],
+                    "messageCount": int(r["msg_count"] or 0),
+                }
+                for r in cur.fetchall()
+            ]
+        with conn.cursor() as cur:
+            cur.execute(
+                """SELECT id, date, LEFT(BTRIM(polished), 800),
+                          CASE WHEN NOT COALESCE(derived_stale, FALSE) THEN summary END
+                   FROM entries
+                   WHERE date < %s AND date ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+                     AND COALESCE(mode, '') NOT IN ('/周总结','/月总结','/查看画像')
+                     AND NULLIF(BTRIM(polished), '') IS NOT NULL
+                   ORDER BY (FALSE AND id = %s), (RIGHT(date, 5) = %s) DESC,
+                            (id = %s), RANDOM()
+                   LIMIT 1""",
+                (today, previous_revisit, today[-5:], previous_revisit),
+            )
+            rev_row = cur.fetchone()
+        abstinence = _abstinence_summary(conn)
+
+    active_archive = [it for it in profile["items"] if it["status"] == "active"]
+    for p in pending:
+        p["similarArchive"] = _similar_archive_for(p["text"], active_archive)
+    moods_by_date = {m["date"]: m["mood"] for m in mood_items}
+    cal_moods = {d: m for d, m in moods_by_date.items() if d.startswith(target_month + "-")}
+    revisit = None
+    if rev_row is not None:
+        revisit = {
+            "id": rev_row[0],
+            "date": rev_row[1],
+            "excerpt": rev_row[2],
+            "summary": rev_row[3] or "",
+            "anniversary": rev_row[1][-5:] == today[-5:],
+        }
+    return {
+        "profile": profile,
+        "entries": entries,
+        "hasMoreEntries": len(entries) >= limit,
+        "pending": pending,
+        "events": events,
+        "moods": {"items": mood_items, "byDate": moods_by_date},
+        "calendar": {
+            "month": target_month,
+            "entryDates": sorted(entry_counts.keys()),
+            "entryCounts": entry_counts,
+            "moods": cal_moods,
+        },
+        "abstinence": abstinence,
+        "jobs": jobs,
+        "chats": chats,
+        "revisit": revisit,
+    }
 
 
 class ProfileBody(BaseModel):

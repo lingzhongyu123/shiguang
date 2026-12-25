@@ -184,8 +184,8 @@ function showLogin() {
   $("navTabs").hidden = true;
   $("loginPane").hidden = false;
 }
-function showApp() {
-  loadRevisit();
+function showApp(skipRevisit) {
+  if (!skipRevisit) loadRevisit();
   $("loginPane").hidden = true;
   $("app").hidden = false;
   $("navTabs").hidden = false;
@@ -193,7 +193,7 @@ function showApp() {
 $("btnLogin").onclick = function () {
   $("btnLogin").disabled = true;
   api("POST", "/api/login", { password: $("pwd").value }).then(function () {
-    showApp();
+    showApp(true);
     refreshAll();
     recoverSession();
   }).catch(function (e) {
@@ -260,9 +260,52 @@ function setScenery() {
     if (Array.isArray(saved)) seen = saved;
   } catch (e) {}
   var button = $("btnScenery");
+  var preloaded = null;
+
+  function pickNextChoice(excludeFile) {
+    var pool = scenes.filter(function (scene) { return !seen.includes(scene.file) && scene.file !== excludeFile; });
+    var newRound = !pool.length;
+    if (newRound) {
+      var last = excludeFile || seen[seen.length - 1];
+      pool = scenes.filter(function (scene) { return scene.file !== last; });
+    }
+    if (!pool.length) return { scene: scenes[0], newRound: newRound };
+    return { scene: pool[Math.floor(Math.random() * pool.length)], newRound: newRound };
+  }
+
+  function preloadNext(currentFile) {
+    preloaded = null;
+    var next = pickNextChoice(currentFile);
+    if (!next || !next.scene) return;
+    var img = new Image();
+    img.onload = function () { preloaded = { scene: next.scene, newRound: next.newRound, url: "/scenery/" + next.scene.file + ".webp" }; };
+    img.src = "/scenery/" + next.scene.file + ".webp";
+  }
+
+  function applyScene(scene, url, newRound) {
+    document.body.style.setProperty("--scenery", 'url("' + url + '")');
+    $("app").classList.add("with-scenery");
+    var credit = $("sceneryCredit");
+    credit.textContent = [scene.name, scene.author, scene.license].join(" · ");
+    credit.href = "https://commons.wikimedia.org/wiki/File:" + encodeURIComponent(scene.source);
+    credit.title = "原图及许可 · 网页版已缩放并裁切显示";
+    credit.hidden = false;
+    if (newRound) seen = [];
+    if (!seen.includes(scene.file)) seen.push(scene.file);
+    try { localStorage.setItem("sg_scenery_seen", JSON.stringify(seen)); } catch (e) {}
+    button.disabled = false;
+    setTimeout(function () { preloadNext(scene.file); }, 1200);
+  }
+
   function change(manual) {
     if (button.disabled) return;
     button.disabled = true;
+    if (preloaded && preloaded.scene) {
+      var ready = preloaded;
+      preloaded = null;
+      applyScene(ready.scene, ready.url, ready.newRound);
+      return;
+    }
     var choices = scenes.filter(function (scene) { return !seen.includes(scene.file); });
     var newRound = !choices.length;
     if (newRound) {
@@ -273,19 +316,7 @@ function setScenery() {
       var scene = choices.splice(Math.floor(Math.random() * choices.length), 1)[0];
       var url = "/scenery/" + scene.file + ".webp";
       var image = new Image();
-      image.onload = function () {
-        document.body.style.setProperty("--scenery", 'url("' + url + '")');
-        $("app").classList.add("with-scenery");
-        var credit = $("sceneryCredit");
-        credit.textContent = [scene.name, scene.author, scene.license].join(" · ");
-        credit.href = "https://commons.wikimedia.org/wiki/File:" + encodeURIComponent(scene.source);
-        credit.title = "原图及许可 · 网页版已缩放并裁切显示";
-        credit.hidden = false;
-        if (newRound) seen = [];
-        seen.push(scene.file);
-        try { localStorage.setItem("sg_scenery_seen", JSON.stringify(seen)); } catch (e) {}
-        button.disabled = false;
-      };
+      image.onload = function () { applyScene(scene, url, newRound); };
       image.onerror = function () {
         if (attempt === 1 && choices.length) return load(2);
         button.disabled = false;
@@ -301,6 +332,20 @@ function setScenery() {
 if (typeof Image !== "undefined") setScenery();
 
 /* ---- 历史回顾 ---- */
+function renderRevisitCard(entry, another, previous) {
+  $("revisitCard").hidden = !entry;
+  if (!entry) return;
+  if (another && entry.id === previous) toast("目前只有这一条可以回顾");
+  var parts = splitJournalTitle(entry.excerpt);
+  var excerpt = bodyForCopy(parts.body) || parts.title;
+  $("revisitDate").textContent = entry.date;
+  var summary = mdText(entry.summary).trim();
+  $("revisitExcerpt").textContent = summary || (excerpt.length > 170 ? excerpt.slice(0, 170) + "…" : excerpt);
+  $("btnRevisitOpen").dataset.source = entry.id;
+  bindSourceLinks($("revisitCard"));
+  try { sessionStorage.setItem("sg_revisit_last", String(entry.id)); } catch (e) {}
+}
+
 function loadRevisit(another) {
   var next = $("btnRevisitNext");
   if (next.disabled) return;
@@ -308,60 +353,72 @@ function loadRevisit(another) {
   var previous = 0;
   try { previous = Number(sessionStorage.getItem("sg_revisit_last")) || 0; } catch (e) {}
   api("GET", "/api/memory-revisit?previous=" + previous + "&another=" + Boolean(another)).then(function (entry) {
-    $("revisitCard").hidden = !entry;
-    if (!entry) return;
-    if (another && entry.id === previous) toast("目前只有这一条可以回顾");
-    var parts = splitJournalTitle(entry.excerpt);
-    var excerpt = bodyForCopy(parts.body) || parts.title;
-    $("revisitDate").textContent = entry.date;
-    var summary = mdText(entry.summary).trim();
-    $("revisitExcerpt").textContent = summary || (excerpt.length > 170 ? excerpt.slice(0, 170) + "…" : excerpt);
-    $("btnRevisitOpen").dataset.source = entry.id;
-    bindSourceLinks($("revisitCard"));
-    try { sessionStorage.setItem("sg_revisit_last", String(entry.id)); } catch (e) {}
+    renderRevisitCard(entry, another, previous);
   }).catch(function () {
     if (!$("revisitCard").hidden) toast("暂时无法加载历史回顾");
   }).finally(function () { next.disabled = false; });
 }
 $("btnRevisitNext").onclick = function () { loadRevisit(true); };
 
-/* ---- 刷新 ---- */
+/* ---- 刷新（单次 bootstrap 聚合） ---- */
+function applyBootstrap(data, reqLimit) {
+  if (!data || typeof data !== "object") return;
+  if (Array.isArray(data.jobs)) renderJobs(data.jobs);
+  if (Array.isArray(data.entries)) {
+    state.entries = data.entries;
+    state.entriesLoadedCount = state.entries.length;
+    state.hasMoreEntries = typeof data.hasMoreEntries === "boolean"
+      ? data.hasMoreEntries
+      : (state.entries.length >= (reqLimit || state.entriesPageSize || 60));
+  }
+  if (Array.isArray(data.pending)) state.pending = data.pending;
+  if (data.profile) state.profile = data.profile;
+  if (Array.isArray(data.events)) state.events = data.events;
+  if (data.moods && data.moods.byDate) {
+    Object.keys(data.moods.byDate).forEach(function (k) { state.moods[k] = data.moods.byDate[k]; });
+  }
+  if (data.calendar) {
+    state.calMonth = data.calendar.month || state.calMonth || todayKey().slice(0, 7);
+    state.calEntryCounts = data.calendar.entryCounts || {};
+    var cm = data.calendar.moods || {};
+    Object.keys(cm).forEach(function (k) { state.moods[k] = cm[k]; });
+  }
+  if (data.abstinence) state.abstinence = data.abstinence;
+  if (Array.isArray(data.chats)) {
+    _chatThreads = data.chats;
+    renderChatThreadSelect();
+  }
+  if (data.revisit !== undefined) renderRevisitCard(data.revisit, false, 0);
+
+  // 一次性渲染各视图，消除多次重复重排
+  renderLog();
+  renderCalendar();
+  renderPending();
+  renderProfile();
+  renderEvents();
+  renderAbstinence();
+
+  var present = {};
+  state.entries.forEach(function (e) { present[e.id] = true; });
+  Object.keys(_pinnedEntryIds).filter(function (id) { return !present[id]; }).forEach(function (id) {
+    api("GET", "/api/entries/" + encodeURIComponent(id)).then(function (entry) {
+      if (!state.entries.some(function (e) { return e.id === entry.id; })) {
+        state.entries.push(entry);
+        renderLog();
+      }
+    }).catch(function () { delete _pinnedEntryIds[id]; });
+  });
+}
+
 function refreshAll() {
-  refreshJobs();
   var pageSize = state.entriesPageSize || 60;
   var reqLimit = Math.min(500, Math.max(pageSize, state.entriesLoadedCount || pageSize));
-  api("GET", "/api/entries?limit=" + reqLimit + "&offset=0").then(function (es) {
-    state.entries = es || [];
-    state.entriesLoadedCount = state.entries.length;
-    state.hasMoreEntries = state.entries.length >= reqLimit;
-    var present = {};
-    state.entries.forEach(function (e) { present[e.id] = true; });
-    var missingPinned = Object.keys(_pinnedEntryIds).filter(function (id) { return !present[id]; });
-    renderLog();
-    renderCalendar();
-    missingPinned.forEach(function (id) {
-      api("GET", "/api/entries/" + encodeURIComponent(id)).then(function (entry) {
-        if (!state.entries.some(function (e) { return e.id === entry.id; })) {
-          state.entries.push(entry);
-          renderLog();
-        }
-      }).catch(function () { delete _pinnedEntryIds[id]; });
-    });
-  }).catch(function () {});
-  api("GET", "/api/pending").then(function (ps) { state.pending = ps; renderPending(); }).catch(function () {});
-  api("GET", "/api/profile").then(function (p) { state.profile = p; renderProfile(); }).catch(function () {});
-  api("GET", "/api/events").then(function (es) { state.events = es; renderEvents(); }).catch(function () {});
-  api("GET", "/api/moods").then(function (m) {
-    if (m && m.byDate) {
-      Object.keys(m.byDate).forEach(function (k) { state.moods[k] = m.byDate[k]; });
-      renderLog();
-      renderCalendar();
-    }
-  }).catch(function () {});
-  api("GET", "/api/abstinence").then(function (a) {
-    if (a) { state.abstinence = a; renderAbstinence(); }
-  }).catch(function () {});
-  loadCalendar(state.calMonth || todayKey().slice(0, 7));
+  var targetMonth = state.calMonth || todayKey().slice(0, 7);
+  var prevRev = 0;
+  try { prevRev = Number(sessionStorage.getItem("sg_revisit_last")) || 0; } catch (e) {}
+  return api("GET", "/api/bootstrap?limit=" + reqLimit + "&month=" + encodeURIComponent(targetMonth) + "&previous_revisit=" + prevRev)
+    .then(function (data) { applyBootstrap(data, reqLimit); })
+    .catch(function () {});
 }
 
 function getTimelineAnchor() {
@@ -1417,83 +1474,86 @@ function pollReprocess(jid, eid) {
   }, 1500);
 }
 
-function refreshJobs() {
-  api('GET', '/api/jobs').then(function (jobs) {
-    var box = $('unfinishedBox');
-    box.hidden = !jobs.length;
-    var labels = {queued: '等待处理', running: '处理中', failed: '需要重新处理'};
-    box.innerHTML = '<h2>未完成记录</h2><p class="hint">以下原文已保存在服务器，换设备也能找回。</p>' + jobs.map(function (j) {
-      var isReprocess = j.target_entry_id !== null && j.target_entry_id !== undefined;
-      return '<details><summary>' + esc(j.date || j.created_at.slice(0,10)) + ' · ' + esc(labels[j.status]) +
-        (isReprocess ? '（重新分析日志 #' + esc(j.target_entry_id) + '）' : '') + '</summary>' +
-        '<div class="hint">' + esc(j.mode || '日常记录') + '</div><div class="recovery-raw">' + esc(j.raw || '（仅执行快捷指令）') + '</div>' +
-        '<p class="hint">' + esc(j.error || '') + '</p><div class="row">' +
-        (j.raw && !isReprocess ? '<button class="btn small ghost" data-restore-job="' + esc(j.id) + '">取回原文</button>' : '') +
-        '<button class="btn small" data-retry-job="' + esc(j.id) + '" data-status="' + j.status + '">' +
-        (j.status === 'failed' ? '重新处理' : '查看处理进度') + '</button>' +
-        '<button class="btn small danger" data-delete-job="' + esc(j.id) + '">删除</button></div></details>';
-    }).join('');
-    box.querySelectorAll('[data-delete-job]').forEach(function (b) {
-      b.onclick = function () {
-        if (!confirm("删除这条未完成记录？服务端保存的原文会被删除，正在处理的结果也会丢弃。")) return;
-        var jid = b.dataset.deleteJob;
-        b.disabled = true;
-        api("DELETE", "/api/jobs/" + encodeURIComponent(jid)).then(function () {
-          if (_poller && _poller.jid === jid) {
-            clearInterval(_poller.ival);
-            _poller = null;
-            _pendingNew = null;
-            $("btnProcess").disabled = false;
-            $("btnProcess").textContent = "提交并处理";
-            $("procHint").textContent = DEFAULT_HINT;
+function renderJobs(jobs) {
+  jobs = Array.isArray(jobs) ? jobs : [];
+  var box = $('unfinishedBox');
+  box.hidden = !jobs.length;
+  var labels = {queued: '等待处理', running: '处理中', failed: '需要重新处理'};
+  box.innerHTML = '<h2>未完成记录</h2><p class="hint">以下原文已保存在服务器，换设备也能找回。</p>' + jobs.map(function (j) {
+    var isReprocess = j.target_entry_id !== null && j.target_entry_id !== undefined;
+    return '<details><summary>' + esc(j.date || j.created_at.slice(0,10)) + ' · ' + esc(labels[j.status]) +
+      (isReprocess ? '（重新分析日志 #' + esc(j.target_entry_id) + '）' : '') + '</summary>' +
+      '<div class="hint">' + esc(j.mode || '日常记录') + '</div><div class="recovery-raw">' + esc(j.raw || '（仅执行快捷指令）') + '</div>' +
+      '<p class="hint">' + esc(j.error || '') + '</p><div class="row">' +
+      (j.raw && !isReprocess ? '<button class="btn small ghost" data-restore-job="' + esc(j.id) + '">取回原文</button>' : '') +
+      '<button class="btn small" data-retry-job="' + esc(j.id) + '" data-status="' + j.status + '">' +
+      (j.status === 'failed' ? '重新处理' : '查看处理进度') + '</button>' +
+      '<button class="btn small danger" data-delete-job="' + esc(j.id) + '">删除</button></div></details>';
+  }).join('');
+  box.querySelectorAll('[data-delete-job]').forEach(function (b) {
+    b.onclick = function () {
+      if (!confirm("删除这条未完成记录？服务端保存的原文会被删除，正在处理的结果也会丢弃。")) return;
+      var jid = b.dataset.deleteJob;
+      b.disabled = true;
+      api("DELETE", "/api/jobs/" + encodeURIComponent(jid)).then(function () {
+        if (_poller && _poller.jid === jid) {
+          clearInterval(_poller.ival);
+          _poller = null;
+          _pendingNew = null;
+          $("btnProcess").disabled = false;
+          $("btnProcess").textContent = "提交并处理";
+          $("procHint").textContent = DEFAULT_HINT;
+          renderLog();
+        }
+        try {
+          var saved = JSON.parse(localStorage.getItem("sg_job") || "null");
+          if (saved && saved.id === jid) localStorage.removeItem("sg_job");
+        } catch (e) {}
+        Object.keys(_reprocessing).forEach(function (eid) {
+          if (_reprocessing[eid] === jid) {
+            delete _reprocessing[eid];
             renderLog();
           }
-          try {
-            var saved = JSON.parse(localStorage.getItem("sg_job") || "null");
-            if (saved && saved.id === jid) localStorage.removeItem("sg_job");
-          } catch (e) {}
-          Object.keys(_reprocessing).forEach(function (eid) {
-            if (_reprocessing[eid] === jid) {
-              delete _reprocessing[eid];
-              renderLog();
-            }
-          });
-          toast("未完成记录已删除");
-          refreshJobs();
-        }).catch(function (e) { toast(e.message); b.disabled = false; refreshJobs(); });
-      };
-    });
-    box.querySelectorAll('[data-restore-job]').forEach(function (b) {
-      b.onclick = function () {
-        var j = jobs.filter(function (x) { return x.id === b.dataset.restoreJob; })[0];
-        var current = $('inRaw').value;
-        if (current.trim() && current !== j.raw) stashFailedRaw(current);
-        $('inRaw').value = j.raw; $('inMode').value = j.mode || ''; $('inDate').value = j.date || todayKey(); updateModeHint();
-        saveDraft(); $('inRaw').focus(); toast('原文已取回；原有草稿已暂存');
-      };
-    });
-    box.querySelectorAll('[data-retry-job]').forEach(function (b) {
-      b.onclick = function () {
-        b.disabled = true;
-        var jobId = b.dataset.retryJob;
-        var request = b.dataset.status === 'failed' ? api('POST', '/api/jobs/' + jobId + '/retry') : Promise.resolve({jobId: jobId});
-        request.then(function (r) {
-          var retried = jobs.filter(function (j) { return j.id === jobId; })[0];
-          if (retried && retried.target_entry_id !== null && retried.target_entry_id !== undefined) {
-            var teid = retried.target_entry_id;
-            _reprocessing[teid] = r.jobId;
-            _selectedEntryId = teid;
-            switchPane('log');
-            renderLog({ scrollToSelected: true });
-            pollReprocess(r.jobId, teid);
-            return;
-          }
-          if (retried && $('inRaw').value === retried.raw) { $('inRaw').value = ''; saveDraft(); }
-          _pendingNew = {t0: Date.now()}; renderLog(); switchPane('log'); pollJob(r.jobId, null);
-        }).catch(function (e) { toast(e.message); }).finally(function () { b.disabled = false; refreshJobs(); });
-      };
-    });
-  }).catch(function (e) {
+        });
+        toast("未完成记录已删除");
+        refreshJobs();
+      }).catch(function (e) { toast(e.message); b.disabled = false; refreshJobs(); });
+    };
+  });
+  box.querySelectorAll('[data-restore-job]').forEach(function (b) {
+    b.onclick = function () {
+      var j = jobs.filter(function (x) { return x.id === b.dataset.restoreJob; })[0];
+      var current = $('inRaw').value;
+      if (current.trim() && current !== j.raw) stashFailedRaw(current);
+      $('inRaw').value = j.raw; $('inMode').value = j.mode || ''; $('inDate').value = j.date || todayKey(); updateModeHint();
+      saveDraft(); $('inRaw').focus(); toast('原文已取回；原有草稿已暂存');
+    };
+  });
+  box.querySelectorAll('[data-retry-job]').forEach(function (b) {
+    b.onclick = function () {
+      b.disabled = true;
+      var jobId = b.dataset.retryJob;
+      var request = b.dataset.status === 'failed' ? api('POST', '/api/jobs/' + jobId + '/retry') : Promise.resolve({jobId: jobId});
+      request.then(function (r) {
+        var retried = jobs.filter(function (j) { return j.id === jobId; })[0];
+        if (retried && retried.target_entry_id !== null && retried.target_entry_id !== undefined) {
+          var teid = retried.target_entry_id;
+          _reprocessing[teid] = r.jobId;
+          _selectedEntryId = teid;
+          switchPane('log');
+          renderLog({ scrollToSelected: true });
+          pollReprocess(r.jobId, teid);
+          return;
+        }
+        if (retried && $('inRaw').value === retried.raw) { $('inRaw').value = ''; saveDraft(); }
+        _pendingNew = {t0: Date.now()}; renderLog(); switchPane('log'); pollJob(r.jobId, null);
+      }).catch(function (e) { toast(e.message); }).finally(function () { b.disabled = false; refreshJobs(); });
+    };
+  });
+}
+
+function refreshJobs() {
+  api('GET', '/api/jobs').then(renderJobs).catch(function (e) {
     $('unfinishedBox').hidden = false;
     $('unfinishedBox').textContent = '未完成记录暂时无法读取：' + e.message + '。请稍后刷新，勿清除草稿。';
   });
@@ -1523,11 +1583,46 @@ greet();
 $('inDate').value = todayKey();
 restoreDraft();
 updateModeHint();
-fetch('/api/profile').then(function (r) {
-  if (r.status === 401) showLogin();
-  else if (!r.ok) throw new Error('服务暂时不可用');
-  else { showApp(); refreshAll(); recoverSession(); }
-}).catch(function () { showLogin(); $('loginErr').hidden = false; $('loginErr').textContent = '连接暂时不可用，草稿保留。请稍后重试。'; });
+(function bootApp() {
+  var initLimit = state.entriesPageSize || 60;
+  var initMonth = todayKey().slice(0, 7);
+  var prevRev = 0;
+  try { prevRev = Number(sessionStorage.getItem('sg_revisit_last')) || 0; } catch (e) {}
+  fetch('/api/bootstrap?limit=' + initLimit + '&month=' + encodeURIComponent(initMonth) + '&previous_revisit=' + prevRev)
+    .then(function (r) {
+      if (r.status === 401) { showLogin(); return null; }
+      if (!r.ok) throw new Error('服务暂时不可用');
+      return r.json();
+    })
+    .then(function (data) {
+      if (!data) return;
+      showApp(true);
+      applyBootstrap(data, initLimit);
+      recoverSession();
+    })
+    .catch(function () {
+      showLogin();
+      $('loginErr').hidden = false;
+      $('loginErr').textContent = '连接暂时不可用，草稿保留。请稍后重试。';
+    });
+})();
+
+if ($('inRaw')) {
+  $('inRaw').addEventListener('keydown', function (e) {
+    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+      e.preventDefault();
+      if ($('btnProcess') && !$('btnProcess').disabled) $('btnProcess').click();
+    }
+  });
+}
+if ($('askQuestion')) {
+  $('askQuestion').addEventListener('keydown', function (e) {
+    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+      e.preventDefault();
+      if ($('btnAsk') && !$('btnAsk').disabled) $('btnAsk').click();
+    }
+  });
+}
 
 /* 备忘录文本先加入草稿，保留导入时输入框内已有内容。 */
 function decodeNote(buffer) {
