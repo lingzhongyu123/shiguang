@@ -2338,15 +2338,19 @@ function buildAskResponseHtml(res) {
       : (cov.mode === "advice_only" ? "结合提问与档案"
         : (cov.mode === "moods_only" ? "仅自评心情"
           : (cov.mode === "full" ? "完整覆盖" : "按相关性与时间抽样覆盖"))));
-  var h = '<div class="ask-coverage">检索范围：' + esc(scope) +
+  var hasStructured = Boolean((res.advice && res.advice.length) || (res.facts && res.facts.length) || (res.interpretations && res.interpretations.length) || res.limitations);
+  var modelTag = cov.model ? (" · " + esc(cov.model) + (cov.deep ? " 深度思考" : "")) : "";
+  var coverageHtml = '<div class="ask-coverage">记忆依据：' + esc(scope) +
     " · 已核对 " + esc(cov.examinedCount || 0) + " / " + esc(cov.totalInRange || 0) +
     " 篇日志" + (cov.moodCount ? ("，并检索 " + esc(cov.moodCount) + " 条每日心情") : "") +
     (cov.usedProfile ? " · 已参考个人档案" : "") +
     (cov.eventCount ? (" · " + esc(cov.eventCount) + " 条重要事件") : "") +
-    "（" + esc(modeLabel) + "）</div>";
+    "（" + esc(modeLabel) + "）" + modelTag + "</div>";
 
-  h += '<div class="ask-section"><h4>回答</h4><div class="ask-claim">' +
-    esc(res.answer || "未找到足够依据回答该问题。").replace(/\n/g, "<br>") + "</div></div>";
+  var answerHtml = mdWithRefs(res.answer || "未找到足够依据回答该问题。", res.sources).replace(/\n/g, "<br>");
+  var h = hasStructured
+    ? (coverageHtml + '<div class="ask-section"><h4>回答</h4><div class="ask-claim">' + answerHtml + "</div></div>")
+    : ('<div class="ask-answer-bubble">' + answerHtml + "</div>");
 
   if (res.advice && res.advice.length) {
     h += '<div class="ask-section"><h4>建议与可试方案</h4>';
@@ -2396,6 +2400,7 @@ function buildAskResponseHtml(res) {
           esc(ms.date) + " " + esc(emoji + " " + ms.mood) + "</button>";
       }).join("") + "</div></div>";
   }
+  if (!hasStructured) h += coverageHtml;
   return h;
 }
 
@@ -2422,7 +2427,7 @@ function renderAskResult(res) {
     for (var i = 0; i < _askTurns.length - 1; i++) {
       var t = _askTurns[i];
       h += '<div class="ask-turn-user">' + esc(t.question || "").replace(/\n/g, "<br>") + "</div>";
-      h += '<div class="ask-turn-ai">' + esc((t.result && t.result.answer) || "").replace(/\n/g, "<br>") + "</div>";
+      h += '<div class="ask-turn-ai">' + mdWithRefs((t.result && t.result.answer) || "", (t.result && t.result.sources) || []).replace(/\n/g, "<br>") + "</div>";
     }
     var lastTurn = _askTurns[_askTurns.length - 1];
     h += '<div class="ask-turn-user">' + esc((lastTurn && lastTurn.question) || "").replace(/\n/g, "<br>") + "</div>";
@@ -2692,6 +2697,28 @@ document.querySelectorAll("[data-ask-chip]").forEach(function (b) {
 
 var _askCtrl = null;
 var _askTimer = null;
+var _askDeep = true;
+try {
+  var savedDeep = localStorage.getItem("sg_ask_deep");
+  if (savedDeep === "0") _askDeep = false;
+} catch (e) {}
+
+function renderAskDeepBtn() {
+  var b = $("btnAskDeep");
+  if (!b) return;
+  b.textContent = _askDeep ? "深度思考：开" : "深度思考：关";
+  if (b.classList && b.classList.toggle) b.classList.toggle("active", _askDeep);
+  if (b.setAttribute) b.setAttribute("aria-pressed", _askDeep ? "true" : "false");
+}
+renderAskDeepBtn();
+if ($("btnAskDeep")) {
+  $("btnAskDeep").onclick = function () {
+    _askDeep = !_askDeep;
+    try { localStorage.setItem("sg_ask_deep", _askDeep ? "1" : "0"); } catch (e) {}
+    renderAskDeepBtn();
+  };
+}
+
 $("btnAskCancel").onclick = function () {
   if (_askCtrl) _askCtrl.abort();
 };
@@ -2705,13 +2732,13 @@ function renderAskStreaming(question, previewText) {
   for (var i = 0; i < _askTurns.length; i++) {
     var t = _askTurns[i];
     h += '<div class="ask-turn-user">' + esc(t.question || "").replace(/\n/g, "<br>") + "</div>";
-    h += '<div class="ask-turn-ai">' + esc((t.result && t.result.answer) || "").replace(/\n/g, "<br>") + "</div>";
+    h += '<div class="ask-turn-ai">' + mdWithRefs((t.result && t.result.answer) || "", (t.result && t.result.sources) || []).replace(/\n/g, "<br>") + "</div>";
   }
   h += '<div class="ask-turn-user">' + esc(question || "").replace(/\n/g, "<br>") + "</div>";
   h += '<div class="ask-turn-ai ask-streaming" id="askStreamBubble">' +
     (previewText
-      ? (esc(previewText).replace(/\n/g, "<br>") + '<span class="ask-cursor" aria-hidden="true"></span>')
-      : '<span class="hint">正在结合你的记忆思考…</span>') +
+      ? (md(previewText).replace(/\n/g, "<br>") + '<span class="ask-cursor" aria-hidden="true"></span>')
+      : '<span class="hint">' + (_askDeep ? '正在结合记忆深度思考…' : '正在结合你的记忆思考…') + '</span>') +
     "</div></div>";
   box.innerHTML = h;
   scrollChatToBottom();
@@ -2720,7 +2747,7 @@ function renderAskStreaming(question, previewText) {
 function updateAskStreamBubble(previewText) {
   var el = $("askStreamBubble");
   if (!el) return;
-  el.innerHTML = esc(previewText).replace(/\n/g, "<br>") + '<span class="ask-cursor" aria-hidden="true"></span>';
+  el.innerHTML = md(previewText).replace(/\n/g, "<br>") + '<span class="ask-cursor" aria-hidden="true"></span>';
   scrollChatToBottom();
 }
 
@@ -2813,7 +2840,7 @@ $("btnAsk").onclick = function () {
     $("askStatus").textContent = (gotPreview ? "正在生成回复…" : "正在检索记忆…") + "(" + sec + "s)";
   }, 1000);
   _askCtrl = typeof AbortController !== "undefined" ? new AbortController() : null;
-  var reqBody = { question: q, start: rng.start, end: rng.end, save_thread: true };
+  var reqBody = { question: q, start: rng.start, end: rng.end, save_thread: true, deep: _askDeep };
   if (_activeThreadId) reqBody.thread_id = _activeThreadId;
   if (_askFollowup) reqBody.followup = _askFollowup;
   var hist = buildAskHistoryPayload(_askTurns);

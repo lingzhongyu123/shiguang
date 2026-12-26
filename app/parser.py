@@ -631,3 +631,44 @@ def parse_ask_result(text, allowed_entries, allowed_moods=None):
         "moodSources": mood_sources,
         "limitations": limitations,
     }
+
+
+def parse_chat_reply(text, allowed_entries, allowed_moods=None):
+    """解析自然多轮记忆对话回复：保留自然中文表达，严格校验并提取 [日志 #id] 与自评心情日期依据。"""
+    allowed = allowed_entries or {}
+    allowed_ids = set(allowed.keys())
+    moods = allowed_moods or {}
+    raw_text = (text or "").strip()
+    answer = _sanitize_entry_refs_in_text(raw_text, allowed_ids)
+
+    cited_ids = []
+    for m in _ENTRY_REF_RE.finditer(raw_text):
+        eid = int(m.group(1))
+        if eid in allowed_ids and eid not in cited_ids:
+            cited_ids.append(eid)
+    sources = [
+        {"id": eid, "date": allowed[eid].get("date") or "", "title": allowed[eid].get("title") or ""}
+        for eid in cited_ids if eid in allowed
+    ]
+
+    cited_dates = []
+    for d in re.findall(r"\b\d{4}-\d{2}-\d{2}\b", answer):
+        if d in moods and d not in cited_dates:
+            cited_dates.append(d)
+    for m_str, d_str in re.findall(r"(?<!\d)(\d{1,2})\s*月\s*(\d{1,2})\s*[日号]", answer):
+        suffix = "-%02d-%02d" % (int(m_str), int(d_str))
+        for full_d in moods:
+            if full_d.endswith(suffix) and full_d not in cited_dates:
+                cited_dates.append(full_d)
+    mood_sources = [{"date": d, "mood": moods[d]} for d in cited_dates if d in moods]
+
+    return {
+        "answered": bool(answer),
+        "answer": answer or "刚才没有收到完整回复，请再试一次。",
+        "facts": [],
+        "interpretations": [],
+        "advice": [],
+        "sources": sources,
+        "moodSources": mood_sources,
+        "limitations": "",
+    }

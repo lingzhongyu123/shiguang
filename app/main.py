@@ -1921,6 +1921,7 @@ class AskBody(BaseModel):
     history: list[dict] | None = None
     thread_id: int | None = None
     save_thread: bool = False
+    deep: bool = True
 
 
 class ChatThreadCreateBody(BaseModel):
@@ -2193,6 +2194,9 @@ def _select_ask_entries(conn, rows, question, mood_by_date=None, priority_ids=No
         for _, _, entry in sorted(scored, key=lambda x: (-x[0], x[1])):
             if mood_by_date.get(entry["date"]) in matched_moods:
                 _try_add(entry)
+    # 始终常驻最近 5 篇日记，让 AI 始终了解用户近况
+    for entry in prepared[:5]:
+        _try_add(entry)
     scored_sorted = sorted(scored, key=lambda x: (-x[0], x[1]))
     for _, _, entry in scored_sorted[:16]:
         _try_add(entry)
@@ -2374,17 +2378,27 @@ def _prepare_ask(body: AskBody):
 
     allowed_entries = {e["id"]: {"id": e["id"], "date": e["date"], "title": e["title"]} for e in examined}
     kws = _ask_keywords(retrieval_query)
+    recent_ids = {int(r["id"]) for r in rows[:5]}
+    recent_entries = [e for e in examined if e["id"] in recent_ids]
     prompt = llm.build_ask_prompt(
         question, examined, (start, end), total_in_range,
         mood_rows=mood_rows, entry_dates_with_entries=entry_dates_with_entries,
         profile_sections=profile_sections, unselected_summaries=unselected_summaries,
         keywords=kws, followup=followup, events=events_rows, history=history,
     )
+    chat_messages = llm.build_chat_messages(
+        question, examined, (start, end), total_in_range,
+        mood_rows=mood_rows, entry_dates_with_entries=entry_dates_with_entries,
+        profile_sections=profile_sections, unselected_summaries=unselected_summaries,
+        keywords=kws, followup=followup, events=events_rows, history=history,
+        recent_entries=recent_entries,
+    )
     return {
         "question": question,
         "start": start,
         "end": end,
         "prompt": prompt,
+        "chat_messages": chat_messages,
         "allowed_entries": allowed_entries,
         "mood_by_date": mood_by_date,
         "examined": examined,
@@ -2396,8 +2410,11 @@ def _prepare_ask(body: AskBody):
     }
 
 
-def _finalize_ask(body: AskBody, ctx: dict, reply: str):
-    result = parser.parse_ask_result(reply, ctx["allowed_entries"], allowed_moods=ctx["mood_by_date"])
+def _finalize_ask(body: AskBody, ctx: dict, reply: str, natural_chat: bool = False):
+    if natural_chat:
+        result = parser.parse_chat_reply(reply, ctx["allowed_entries"], allowed_moods=ctx["mood_by_date"])
+    else:
+        result = parser.parse_ask_result(reply, ctx["allowed_entries"], allowed_moods=ctx["mood_by_date"])
     total_in_range = ctx["total_in_range"]
     mood_rows = ctx["mood_rows"]
     examined = ctx["examined"]
@@ -2420,6 +2437,8 @@ def _finalize_ask(body: AskBody, ctx: dict, reply: str):
         "usedProfile": ctx["has_profile"],
         "usedEvents": bool(events_rows),
         "mode": cov_mode,
+        "model": llm.model_for(deep=bool(body.deep) if natural_chat else False),
+        "deep": bool(body.deep) if natural_chat else False,
     }
     if body.save_thread or body.thread_id is not None:
         now_str = datetime.now(dates.SHANGHAI).strftime("%Y-%m-%d %H:%M:%S")
@@ -2507,8 +2526,8 @@ async def ask_journals_stream(body: AskBody):
                 last_sent = text
                 loop.call_soon_threadsafe(queue.put_nowait, ("preview", {"text": text}))
         try:
-            reply = llm.ask_glm_stream(ctx["prompt"], on_preview)
-            result = _finalize_ask(body, ctx, reply)
+            reply = llm.chat_stream(ctx["chat_messages"], on_preview=on_preview, deep=bool(body.deep))
+            result = _finalize_ask(body, ctx, reply, natural_chat=True)
             loop.call_soon_threadsafe(queue.put_nowait, ("done", result))
         except llm.LLMError as exc:
             loop.call_soon_threadsafe(queue.put_nowait, ("error", {"detail": str(exc)}))

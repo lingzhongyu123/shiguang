@@ -1632,33 +1632,42 @@ class EndpointFeatureTests(unittest.TestCase):
         self.assertEqual(streaming.string_field_preview('{"answered": true, "facts": [{"answer": "嵌套忽略"}], "answer": "真回答', 'answer'), "真回答")
         self.assertNotIn("llm_reply", main._ENTRY_COLS)
 
+        # Verify DeepSeek 4.1 default model id & deep override
+        with patch.object(llm.config, "DEEPSEEK_API_KEY", "ds-key"), \
+             patch.object(llm.config, "DEEPSEEK_MODEL", "deepseek-flash"), \
+             patch.object(llm.config, "DEEPSEEK_MODEL_DEEP", ""):
+            self.assertEqual(llm.model_for(deep=False), "deepseek-flash")
+            self.assertEqual(llm.model_for(deep=True), "deepseek-flash")
+
         eid = self._insert_entry("2026-12-10", "流式测试口述", "# 流式测试\n今天去爬山。")
+        seen_msgs = []
 
-        def fake_stream(_prompt, on_preview):
-            on_preview("正在想")
-            on_preview("正在想，你十二月十日去爬过山。")
-            return json.dumps({
-                "answered": True,
-                "answer": "正在想，你十二月十日去爬过山。",
-                "facts": [{"text": "十二月十日去爬山", "entry_ids": [eid]}],
-                "interpretations": [],
-                "advice": [],
-                "limitations": "",
-            }, ensure_ascii=False)
+        def fake_chat_stream(messages, on_preview=None, deep=True):
+            seen_msgs.append((messages, deep))
+            if on_preview:
+                on_preview("正在想")
+                on_preview(f"你 12月10日去爬过山 [日志 #{eid}]，假引用 [日志 #99999] 会被清除。")
+            return f"你 12月10日去爬过山 [日志 #{eid}]，假引用 [日志 #99999] 会被清除。"
 
-        with patch.object(llm, "ask_glm_stream", side_effect=fake_stream):
-            r = self.client.post("/api/ask/stream", json={"question": "聊聊爬山", "save_thread": True})
+        with patch.object(llm, "chat_stream", side_effect=fake_chat_stream):
+            r = self.client.post("/api/ask/stream", json={"question": "聊聊爬山", "save_thread": True, "deep": True})
         self.assertEqual(r.status_code, 200)
         self.assertIn("text/event-stream", r.headers.get("content-type", ""))
         body = r.text
         self.assertIn("event: preview", body)
-        self.assertIn("正在想，你十二月十日去爬过山。", body)
         self.assertIn("event: done", body)
         done_line = [ln for ln in body.split("event: done\n")[1].splitlines() if ln.startswith("data:")][0]
         done_data = json.loads(done_line[5:].strip())
         self.assertTrue(done_data["answered"])
         self.assertEqual(done_data["sources"][0]["id"], eid)
+        self.assertNotIn("99999", done_data["answer"])
         self.assertIsInstance(done_data["threadId"], int)
+        # Verify genuine multi-turn messages structure (system with memory + user turn) and deep=True
+        msgs, used_deep = seen_msgs[0]
+        self.assertTrue(used_deep)
+        self.assertEqual(msgs[0]["role"], "system")
+        self.assertIn(f"[日志 #{eid}]", msgs[0]["content"])
+        self.assertEqual(msgs[-1], {"role": "user", "content": "聊聊爬山"})
 
     def test_analyze_imported_retry_all_jobs_and_batch_fault_isolation(self):
         # 1. Fault isolation: exception on item 1 never blocks item 2

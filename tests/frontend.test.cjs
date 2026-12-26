@@ -797,8 +797,14 @@ test('dedicated chat pane is separated from log pane, switches via nav tab, and 
   assert.equal(e('pane-log').hidden,true);
   assert.equal(e('pane-record').hidden,true);
 
-  c.renderAskResult({answered:true,answer:'你好',facts:[],interpretations:[],advice:[],sources:[],moodSources:[],coverage:{mode:'memory_chat'}});
+  c.renderAskResult({answered:true,answer:'你好',facts:[],interpretations:[],advice:[],sources:[],moodSources:[],coverage:{mode:'memory_chat',model:'deepseek-flash',deep:true}});
   assert.equal(e('askWelcome').hidden,true);
+  assert.match(e('askResult').innerHTML,/ask-answer-bubble/);
+  assert.match(e('askResult').innerHTML,/deepseek-flash 深度思考/);
+  // Deep thinking toggle updates label and persists
+  assert.equal(e('btnAskDeep').textContent,'深度思考：开');
+  e('btnAskDeep').onclick();
+  assert.equal(e('btnAskDeep').textContent,'深度思考：关');
   c.resetAskChat();
   assert.equal(e('askWelcome').hidden,false);
 });

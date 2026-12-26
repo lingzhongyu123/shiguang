@@ -1083,3 +1083,32 @@ button, .btn, .tabs button, .cal-day, .mood-btn, .tl-card, summary {
     background: rgba(25, 29, 36, 0.75);
   }
 }
+
+.chat-meta-row {
+  margin-top: 6px;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+.chat-meta-row .chat-scope-details {
+  margin-top: 4px;
+}
+.btn-deep.active {
+  background: var(--accent-soft, #E7EDF4);
+  color: var(--accent, #3A5A80);
+  border-color: var(--accent, #3A5A80);
+}
+.ask-answer-bubble {
+  padding: 10px 12px;
+  border-radius: 12px 12px 12px 4px;
+  background: rgba(255, 255, 255, 0.72);
+  border: 1px solid var(--line, rgba(0, 0, 0, 0.08));
+  line-height: 1.7;
+  font-size: 14.5px;
+  overflow-wrap: anywhere;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not(.light) .ask-answer-bubble {
+    background: rgba(34, 40, 51, 0.85);
+  }
+}

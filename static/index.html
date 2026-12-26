@@ -11,7 +11,7 @@
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="apple-touch-icon" href="/icon192.png">
 <link rel="icon" type="image/png" href="/icon192.png">
-<link rel="stylesheet" href="/style.css?v=36">
+<link rel="stylesheet" href="/style.css?v=37">
 </head>
 <body>
 
@@ -182,23 +182,26 @@
         <button type="button" class="btn ghost small" id="btnAskNewThread">新对话</button>
         <button type="button" class="btn danger small" id="btnAskDeleteThread" hidden>删除</button>
       </div>
-      <details class="chat-scope-details">
-        <summary class="chat-scope-toggle">记忆范围设置</summary>
-        <div class="chat-scope-panel">
-          <select id="askRange" aria-label="检索时间范围" style="width:100%">
-            <option value="all">全部记忆与日志</option>
-            <option value="30d">最近 30 天（近一月）</option>
-            <option value="7d">最近 7 天</option>
-            <option value="90d">最近 90 天</option>
-            <option value="custom">自定义日期范围</option>
-          </select>
-          <div class="row search-dates" id="askCustomDates" hidden>
-            <input type="date" id="askStart" aria-label="提问起始日期">
-            <span class="hint">至</span>
-            <input type="date" id="askEnd" aria-label="提问结束日期">
+      <div class="row chat-meta-row">
+        <details class="chat-scope-details" style="flex:1">
+          <summary class="chat-scope-toggle">记忆范围设置</summary>
+          <div class="chat-scope-panel">
+            <select id="askRange" aria-label="检索时间范围" style="width:100%">
+              <option value="all">全部记忆与日志</option>
+              <option value="30d">最近 30 天（近一月）</option>
+              <option value="7d">最近 7 天</option>
+              <option value="90d">最近 90 天</option>
+              <option value="custom">自定义日期范围</option>
+            </select>
+            <div class="row search-dates" id="askCustomDates" hidden>
+              <input type="date" id="askStart" aria-label="提问起始日期">
+              <span class="hint">至</span>
+              <input type="date" id="askEnd" aria-label="提问结束日期">
+            </div>
           </div>
-        </div>
-      </details>
+        </details>
+        <button type="button" class="btn ghost small btn-deep active" id="btnAskDeep" aria-pressed="true">深度思考：开</button>
+      </div>
     </div>
 
     <div class="chat-messages" id="chatMessages">
@@ -268,6 +271,6 @@
 </nav>
 <div class="toast" id="toast"></div>
 
-<script src="/app.js?v=44"></script>
+<script src="/app.js?v=45"></script>
 </body>
 </html>
