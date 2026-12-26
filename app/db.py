@@ -275,9 +275,10 @@ def db():
             with _INIT_LOCK:
                 if not _INIT_DONE:
                     with conn.cursor() as cur:
-                        cur.execute(SCHEMA)
-                        for stmt in MIGRATIONS:
-                            cur.execute(stmt)
+                        ddl_sql = SCHEMA
+                        if MIGRATIONS:
+                            ddl_sql = ddl_sql + "\n" + ";\n".join(stmt.rstrip(";") for stmt in MIGRATIONS) + ";"
+                        cur.execute(ddl_sql)
                     conn.commit()
                     global VECTOR_OK
                     if VECTOR_OK is None:

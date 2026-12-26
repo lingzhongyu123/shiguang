@@ -831,3 +831,63 @@ test('dedicated chat pane is separated from log pane, switches via nav tab, and 
   assert.equal(c.window.__sgHandleBack(),true);
   assert.equal(e('chatSidebarBackdrop').hidden,true);
 });
+
+test('startup local snapshot renders immediately, survives transient network errors, and clears on 401',async()=>{
+  const seed = JSON.stringify({
+    ts: Date.now(),
+    entries: [{id: 501, date: '2026-12-26', polished: '# 早安\n先看到缓存日志。'}],
+    hasMoreEntries: false,
+    profile: {sections: {}, updated: ''},
+    events: [],
+    moods: {byDate: {'2026-12-26': '平静'}},
+    calendar: {month: '2026-12', entryCounts: {'2026-12-26': 1}, moods: {'2026-12-26': '平静'}},
+    chats: [],
+    jobs: []
+  });
+
+  // 1) Transient network failure: stays in app with cached entry and shows gentle toast
+  const nodes1 = new Map(), data1 = new Map([['sg_boot_cache', seed]]), sdata1 = new Map();
+  const el1 = id => { if (!nodes1.has(id)) nodes1.set(id, mkEl()); return nodes1.get(id); };
+  const ctx1 = vm.createContext({console, Uint8Array, TextDecoder, Array, Date, JSON, Math, String,
+    crypto: require('node:crypto').webcrypto,
+    document: {getElementById: el1, querySelectorAll(){return []}, querySelector(){return el1('q')},
+      createElement: ()=>mkEl(), body: {appendChild(){}, removeChild(){}},
+      getSelection: ()=>({rangeCount: 0, getRangeAt(){return null}, removeAllRanges(){}, addRange(){}}),
+      execCommand: ()=>true},
+    window: {scrollTo(){}}, location: {reload(){}},
+    localStorage: {getItem: k=>data1.get(k)||null, setItem: (k,v)=>data1.set(k,String(v)), removeItem: k=>data1.delete(k)},
+    sessionStorage: {getItem: k=>sdata1.get(k)||null, setItem: (k,v)=>sdata1.set(k,String(v)), removeItem: k=>sdata1.delete(k)},
+    fetch: ()=>Promise.reject(new Error('offline')),
+    setTimeout(){}, clearTimeout(){}, setInterval(){return 1}, clearInterval(){}});
+  vm.runInContext(source, ctx1);
+  // Rendered synchronously from cache before fetch settles
+  assert.equal(el1('app').hidden, false);
+  assert.equal(el1('loginPane').hidden, true);
+  assert.equal(ctx1.state.entries.length, 1);
+  assert.equal(ctx1.state.entries[0].id, 501);
+  await new Promise(r => setImmediate(r));
+  // After fetch rejection, stays in app & keeps cache
+  assert.equal(el1('app').hidden, false);
+  assert.equal(el1('loginPane').hidden, true);
+  assert.ok(data1.has('sg_boot_cache'));
+
+  // 2) 401 unauthorized: clears cache and returns to login screen
+  const nodes2 = new Map(), data2 = new Map([['sg_boot_cache', seed]]), sdata2 = new Map();
+  const el2 = id => { if (!nodes2.has(id)) nodes2.set(id, mkEl()); return nodes2.get(id); };
+  const ctx2 = vm.createContext({console, Uint8Array, TextDecoder, Array, Date, JSON, Math, String,
+    crypto: require('node:crypto').webcrypto,
+    document: {getElementById: el2, querySelectorAll(){return []}, querySelector(){return el2('q')},
+      createElement: ()=>mkEl(), body: {appendChild(){}, removeChild(){}},
+      getSelection: ()=>({rangeCount: 0, getRangeAt(){return null}, removeAllRanges(){}, addRange(){}}),
+      execCommand: ()=>true},
+    window: {scrollTo(){}}, location: {reload(){}},
+    localStorage: {getItem: k=>data2.get(k)||null, setItem: (k,v)=>data2.set(k,String(v)), removeItem: k=>data2.delete(k)},
+    sessionStorage: {getItem: k=>sdata2.get(k)||null, setItem: (k,v)=>sdata2.set(k,String(v)), removeItem: k=>sdata2.delete(k)},
+    fetch: ()=>Promise.resolve({status: 401, ok: false, json: ()=>Promise.resolve({})}),
+    setTimeout(){}, clearTimeout(){}, setInterval(){return 1}, clearInterval(){}});
+  vm.runInContext(source, ctx2);
+  await new Promise(r => setImmediate(r));
+  assert.equal(el2('loginPane').hidden, false);
+  assert.equal(el2('app').hidden, true);
+  assert.ok(!data2.has('sg_boot_cache'));
+});

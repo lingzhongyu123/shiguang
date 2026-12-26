@@ -241,6 +241,14 @@ def login(body: LoginBody, request: Request, response: Response):
 _login_fails = {}  # ip -> (连续失败次数, 最近失败时间)
 
 
+@app.get("/api/ping")
+def ping(response: Response):
+    """极速零查库探活：供外部定时保活与 APK 启动页判断容器是否在线，不占用数据库连接。"""
+    response.headers["Access-Control-Allow-Origin"] = "*"
+    response.headers["Cache-Control"] = "no-store"
+    return {"ok": True}
+
+
 @app.get("/api/health")
 def health(response: Response):
     """无鉴权健康检查:keepalive 用它保持 Render 唤醒 + Supabase 不休眠(会真实连库)。"""

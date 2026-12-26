@@ -1626,6 +1626,14 @@ class EndpointFeatureTests(unittest.TestCase):
         r_webp = self.anon_client.get("/scenery/huangshan.webp")
         self.assertIn("immutable", r_webp.headers.get("cache-control", ""))
 
+        # Lightweight /api/ping works anonymously without touching the DB
+        with patch.object(main.db, "db", side_effect=AssertionError("ping must not query DB")):
+            r_ping = self.anon_client.get("/api/ping")
+        self.assertEqual(r_ping.status_code, 200)
+        self.assertEqual(r_ping.json(), {"ok": True})
+        self.assertEqual(r_ping.headers.get("access-control-allow-origin"), "*")
+        self.assertEqual(r_ping.headers.get("cache-control"), "no-store")
+
     def test_ask_stream_emits_sse_preview_done_and_persists_thread(self):
         from app import streaming
         self.assertEqual(streaming.string_field_preview('{"answered": true, "answer": "你好\\n世界', 'answer'), "你好\n世界")

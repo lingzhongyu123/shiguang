@@ -106,21 +106,40 @@ jobs:
             <script>
               var target = "https://shiguang-ryos.onrender.com";
               var busy = false;
+              var startedAt = Date.now();
+              var msg = document.getElementById("msg");
               function openApp(){ location.replace(target); }
+              function elapsed(){ return Math.max(1, Math.round((Date.now() - startedAt) / 1000)); }
+              function probe(path){
+                var ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+                var timer = ctrl ? setTimeout(function(){ ctrl.abort(); }, 8000) : null;
+                return fetch(target + path + "?t=" + Date.now(), {
+                  cache: "no-store",
+                  signal: ctrl ? ctrl.signal : undefined
+                }).finally(function(){ if (timer) clearTimeout(timer); });
+              }
               function ping(){
                 if (busy) return;
                 busy = true;
-                var msg = document.getElementById("msg");
-                msg.textContent = "正在连接拾光服务器…";
-                fetch(target + "/api/health?t=" + Date.now(), { mode: "no-cors", cache: "no-store" })
-                  .then(function(){ openApp(); })
+                msg.textContent = "正在连接拾光服务器…（已等待 " + elapsed() + " 秒）";
+                probe("/api/ping")
+                  .then(function(r){
+                    if (r.ok) { openApp(); return; }
+                    if (r.status === 404) {
+                      return probe("/api/health").then(function(r2){
+                        if (r2.ok) { openApp(); return; }
+                        throw new Error("http " + r2.status);
+                      });
+                    }
+                    throw new Error("http " + r.status);
+                  })
                   .catch(function(){
                     busy = false;
-                    msg.textContent = "暂时未连上服务器（可能正在冷启动或网络不稳定），稍后自动重试…";
+                    msg.textContent = "服务器正在唤醒或网络波动（已等待 " + elapsed() + " 秒），正在自动重试…";
                   });
               }
               document.getElementById("retry").onclick = openApp;
-              setInterval(ping, 4000);
+              setInterval(ping, 2500);
               ping();
             </script>
           </body>

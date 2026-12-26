@@ -168,6 +168,7 @@ function api(method, path, body, signal) {
   if (signal) opt.signal = signal;
   return fetch(path, opt).then(function (r) {
     if (r.status === 401) {
+      clearBootCache();
       showLogin();
       throw new Error("未登录");
     }
@@ -207,6 +208,7 @@ $("pwd").addEventListener("keydown", function (e) {
 });
 $("btnLogout").onclick = function () {
   clearLastAsk();
+  clearBootCache();
   api("POST", "/api/logout").then(function () { location.reload(); });
 };
 
@@ -360,6 +362,49 @@ function loadRevisit(another) {
 }
 $("btnRevisitNext").onclick = function () { loadRevisit(true); };
 
+/* ---- 启动本地快照缓存（秒开，后台静默同步） ---- */
+var BOOT_CACHE_KEY = "sg_boot_cache";
+var BOOT_CACHE_MAX_AGE_MS = 30 * 24 * 3600 * 1000;
+
+function saveBootCache(data) {
+  if (!data || typeof data !== "object") return;
+  try {
+    var entries = Array.isArray(data.entries) ? data.entries : [];
+    var slim = {
+      ts: Date.now(),
+      entries: entries.slice(0, 25),
+      hasMoreEntries: typeof data.hasMoreEntries === "boolean"
+        ? (data.hasMoreEntries || entries.length > 25)
+        : (entries.length > 25),
+      pending: Array.isArray(data.pending) ? data.pending.slice(0, 30) : [],
+      profile: data.profile || { sections: {}, updated: "" },
+      events: Array.isArray(data.events) ? data.events.slice(0, 60) : [],
+      moods: data.moods || {},
+      calendar: data.calendar || null,
+      abstinence: data.abstinence || null,
+      chats: Array.isArray(data.chats) ? data.chats.slice(0, 30) : [],
+      revisit: data.revisit !== undefined ? data.revisit : null,
+      jobs: []
+    };
+    localStorage.setItem(BOOT_CACHE_KEY, JSON.stringify(slim));
+  } catch (e) {}
+}
+
+function loadBootCache() {
+  try {
+    var raw = localStorage.getItem(BOOT_CACHE_KEY);
+    if (!raw) return null;
+    var parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") return null;
+    if (parsed.ts && (Date.now() - parsed.ts) > BOOT_CACHE_MAX_AGE_MS) return null;
+    return parsed;
+  } catch (e) { return null; }
+}
+
+function clearBootCache() {
+  try { localStorage.removeItem(BOOT_CACHE_KEY); } catch (e) {}
+}
+
 /* ---- 刷新（单次 bootstrap 聚合） ---- */
 function applyBootstrap(data, reqLimit) {
   if (!data || typeof data !== "object") return;
@@ -417,7 +462,7 @@ function refreshAll() {
   var prevRev = 0;
   try { prevRev = Number(sessionStorage.getItem("sg_revisit_last")) || 0; } catch (e) {}
   return api("GET", "/api/bootstrap?limit=" + reqLimit + "&month=" + encodeURIComponent(targetMonth) + "&previous_revisit=" + prevRev)
-    .then(function (data) { applyBootstrap(data, reqLimit); })
+    .then(function (data) { saveBootCache(data); applyBootstrap(data, reqLimit); })
     .catch(function () {});
 }
 
@@ -1664,23 +1709,45 @@ updateModeHint();
   var initMonth = todayKey().slice(0, 7);
   var prevRev = 0;
   try { prevRev = Number(sessionStorage.getItem('sg_revisit_last')) || 0; } catch (e) {}
-  fetch('/api/bootstrap?limit=' + initLimit + '&month=' + encodeURIComponent(initMonth) + '&previous_revisit=' + prevRev)
-    .then(function (r) {
-      if (r.status === 401) { showLogin(); return null; }
-      if (!r.ok) throw new Error('服务暂时不可用');
-      return r.json();
-    })
-    .then(function (data) {
-      if (!data) return;
-      showApp(true);
-      applyBootstrap(data, initLimit);
-      recoverSession();
-    })
-    .catch(function () {
-      showLogin();
-      $('loginErr').hidden = false;
-      $('loginErr').textContent = '连接暂时不可用，草稿保留。请稍后重试。';
-    });
+  var cached = loadBootCache();
+  var bootedFromCache = false;
+  if (cached) {
+    bootedFromCache = true;
+    showApp(true);
+    applyBootstrap(cached, initLimit);
+  }
+  var syncAttempts = 0;
+  function fetchLiveBootstrap() {
+    fetch('/api/bootstrap?limit=' + initLimit + '&month=' + encodeURIComponent(initMonth) + '&previous_revisit=' + prevRev)
+      .then(function (r) {
+        if (r.status === 401) { clearBootCache(); showLogin(); return null; }
+        if (!r.ok) throw new Error('服务暂时不可用');
+        return r.json();
+      })
+      .then(function (data) {
+        if (!data) return;
+        saveBootCache(data);
+        showApp(true);
+        applyBootstrap(data, initLimit);
+        recoverSession();
+      })
+      .catch(function () {
+        if (bootedFromCache) {
+          syncAttempts++;
+          if (syncAttempts === 1) {
+            toast('服务器唤醒中，先为你展示本地缓存…');
+          }
+          if (syncAttempts < 3) {
+            setTimeout(fetchLiveBootstrap, 4000);
+          }
+          return;
+        }
+        showLogin();
+        $('loginErr').hidden = false;
+        $('loginErr').textContent = '连接暂时不可用，草稿保留。请稍后重试。';
+      });
+  }
+  fetchLiveBootstrap();
 })();
 
 if ($('inRaw')) {
