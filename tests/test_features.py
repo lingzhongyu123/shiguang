@@ -1661,6 +1661,7 @@ class EndpointFeatureTests(unittest.TestCase):
         self.assertTrue(done_data["answered"])
         self.assertEqual(done_data["sources"][0]["id"], eid)
         self.assertNotIn("99999", done_data["answer"])
+        self.assertNotIn(f"[日志 #{eid}]", done_data["answer"])
         self.assertIsInstance(done_data["threadId"], int)
         # Verify genuine multi-turn messages structure (system with memory + user turn) and deep=True
         msgs, used_deep = seen_msgs[0]

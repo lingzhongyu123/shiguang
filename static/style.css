@@ -1112,3 +1112,187 @@ button, .btn, .tabs button, .cal-day, .mood-btn, .tl-card, summary {
     background: rgba(34, 40, 51, 0.85);
   }
 }
+
+/* ---- 对话 App 侧边栏（手机滑出抽屉 / 电脑常驻左栏） ---- */
+.chat-shell {
+  position: relative;
+  flex-direction: row;
+}
+.chat-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+.chat-top-main {
+  align-items: center;
+  gap: 8px;
+}
+.chat-menu-btn,
+.chat-new-quick {
+  padding: 4px 10px;
+  min-width: 34px;
+  font-size: 16px;
+  line-height: 1.2;
+}
+.chat-current-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 14.5px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chat-sidebar {
+  width: 228px;
+  flex: 0 0 228px;
+  display: flex;
+  flex-direction: column;
+  border-right: 1px solid var(--line, #E2DED4);
+  background: rgba(247, 245, 241, 0.92);
+  height: 100%;
+  overflow: hidden;
+}
+.chat-sidebar-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 12px 6px;
+  font-size: 14px;
+}
+.chat-sidebar-close {
+  display: none;
+  padding: 2px 8px;
+  font-size: 16px;
+}
+.chat-sidebar-new {
+  padding: 6px 10px 8px;
+  border-bottom: 1px solid var(--line, #E2DED4);
+}
+.chat-thread-list {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.chat-thread-empty {
+  padding: 20px 10px;
+  text-align: center;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--muted, #8A8F99);
+}
+.chat-thread-item {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+.chat-thread-item:hover {
+  background: rgba(58, 90, 128, 0.07);
+}
+.chat-thread-item.active {
+  background: var(--accent-soft, #E7EDF4);
+  border-color: rgba(58, 90, 128, 0.25);
+}
+.chat-thread-open {
+  flex: 1 1 auto;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  text-align: left;
+  padding: 8px 8px 8px 10px;
+  cursor: pointer;
+  color: inherit;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.chat-thread-title {
+  font-size: 13.5px;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chat-thread-item.active .chat-thread-title {
+  color: var(--accent, #3A5A80);
+  font-weight: 600;
+}
+.chat-thread-meta {
+  font-size: 11.5px;
+  color: var(--muted, #6E685F);
+}
+.chat-thread-del {
+  flex: 0 0 auto;
+  border: none;
+  background: transparent;
+  color: var(--muted, #8A8F99);
+  font-size: 16px;
+  padding: 6px 8px;
+  cursor: pointer;
+  border-radius: 6px;
+}
+.chat-thread-del:hover {
+  color: #B6423A;
+  background: rgba(182, 66, 58, 0.1);
+}
+.chat-sidebar-backdrop {
+  display: none;
+}
+
+/* 桌面端点击 ☰ 可收起/展开侧边栏 */
+@media (min-width: 721px) {
+  .chat-shell.sidebar-open .chat-sidebar {
+    width: 0;
+    flex-basis: 0;
+    border-right: none;
+  }
+}
+
+/* 手机端改为 App 风格左滑抽屉侧边栏 */
+@media (max-width: 720px) {
+  .chat-sidebar {
+    position: absolute;
+    inset: 0 auto 0 0;
+    width: min(268px, 82%);
+    z-index: 20;
+    transform: translateX(-104%);
+    transition: transform 0.22s ease;
+    box-shadow: 4px 0 22px rgba(0, 0, 0, 0.16);
+    background: var(--surface, #FFFFFF);
+  }
+  .chat-shell.sidebar-open .chat-sidebar {
+    transform: translateX(0);
+  }
+  .chat-sidebar-close {
+    display: inline-flex;
+  }
+  .chat-sidebar-backdrop {
+    display: block;
+    position: absolute;
+    inset: 0;
+    z-index: 15;
+    background: rgba(16, 20, 28, 0.36);
+  }
+  .chat-sidebar-backdrop[hidden] {
+    display: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .chat-sidebar {
+    transition: none;
+  }
+}
+@media (prefers-color-scheme: dark) {
+  :root:not(.light) .chat-sidebar {
+    background: #1E242E;
+  }
+}

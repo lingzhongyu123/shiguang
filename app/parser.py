@@ -633,13 +633,22 @@ def parse_ask_result(text, allowed_entries, allowed_moods=None):
     }
 
 
+def _strip_all_entry_refs_in_text(text):
+    """正文只保留自然表达，剥离所有 [日志 #id] / [entry #id] 内部编号标记并清理多余空白。"""
+    s = re.sub(r"[ \t]*\[(?:日志|entry)\s*#\s*\d+\]", "", text or "", flags=re.IGNORECASE)
+    s = re.sub(r"[ \t]*[\(（][ \t]*[\)）]", "", s)
+    s = re.sub(r"[ \t]+([，。！？；：、,.!?;:])", r"\1", s)
+    s = re.sub(r"(?m)^\s*(?:参考日志|引用日志|记忆依据)\s*[:：]\s*$", "", s)
+    s = re.sub(r"\n{3,}", "\n\n", s)
+    return s.strip()
+
+
 def parse_chat_reply(text, allowed_entries, allowed_moods=None):
-    """解析自然多轮记忆对话回复：保留自然中文表达，严格校验并提取 [日志 #id] 与自评心情日期依据。"""
+    """解析自然多轮记忆对话回复：严格校验提取 [日志 #id] 与心情到独立引用区，正文不留编号标记。"""
     allowed = allowed_entries or {}
     allowed_ids = set(allowed.keys())
     moods = allowed_moods or {}
     raw_text = (text or "").strip()
-    answer = _sanitize_entry_refs_in_text(raw_text, allowed_ids)
 
     cited_ids = []
     for m in _ENTRY_REF_RE.finditer(raw_text):
@@ -651,11 +660,13 @@ def parse_chat_reply(text, allowed_entries, allowed_moods=None):
         for eid in cited_ids if eid in allowed
     ]
 
+    answer = _strip_all_entry_refs_in_text(raw_text)
+
     cited_dates = []
-    for d in re.findall(r"\b\d{4}-\d{2}-\d{2}\b", answer):
+    for d in re.findall(r"\b\d{4}-\d{2}-\d{2}\b", raw_text):
         if d in moods and d not in cited_dates:
             cited_dates.append(d)
-    for m_str, d_str in re.findall(r"(?<!\d)(\d{1,2})\s*月\s*(\d{1,2})\s*[日号]", answer):
+    for m_str, d_str in re.findall(r"(?<!\d)(\d{1,2})\s*月\s*(\d{1,2})\s*[日号]", raw_text):
         suffix = "-%02d-%02d" % (int(m_str), int(d_str))
         for full_d in moods:
             if full_d.endswith(suffix) and full_d not in cited_dates:

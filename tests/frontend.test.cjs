@@ -797,8 +797,11 @@ test('dedicated chat pane is separated from log pane, switches via nav tab, and 
   assert.equal(e('pane-log').hidden,true);
   assert.equal(e('pane-record').hidden,true);
 
-  c.renderAskResult({answered:true,answer:'你好',facts:[],interpretations:[],advice:[],sources:[],moodSources:[],coverage:{mode:'memory_chat',model:'deepseek-flash',deep:true}});
+  c.renderAskResult({answered:true,answer:'你之前爬过山 [日志 #15]，状态很好。',facts:[],interpretations:[],advice:[],sources:[{id:15,date:'2026-12-10',title:'爬山'}],moodSources:[],coverage:{mode:'memory_chat',model:'deepseek-flash',deep:true}});
   assert.equal(e('askWelcome').hidden,true);
+  const bubblePart=e('askResult').innerHTML.split('引用日志')[0];
+  assert.doesNotMatch(bubblePart,/日志 #15|data-source="15"/);
+  assert.match(e('askResult').innerHTML,/引用日志[\s\S]*data-source="15"/);
   assert.match(e('askResult').innerHTML,/ask-answer-bubble/);
   assert.match(e('askResult').innerHTML,/deepseek-flash 深度思考/);
   // Deep thinking toggle updates label and persists
@@ -807,4 +810,24 @@ test('dedicated chat pane is separated from log pane, switches via nav tab, and 
   assert.equal(e('btnAskDeep').textContent,'深度思考：关');
   c.resetAskChat();
   assert.equal(e('askWelcome').hidden,false);
+
+  // Chat sidebar renders threads, updates current title, and closes via Android back button
+  assert.match(html,/id="chatSidebar"/);
+  assert.match(html,/id="chatThreadList"/);
+  assert.match(html,/id="btnChatSidebar"/);
+  c.applyBootstrap({
+    chats:[
+      {id:11,title:'周末爬山计划',updatedAt:'2026-12-26 10:00:00',messageCount:6},
+      {id:12,title:'科研复盘',updatedAt:'2026-12-20 09:00:00',messageCount:2}
+    ]
+  },60);
+  const sideHtml=e('chatThreadList').innerHTML;
+  assert.match(sideHtml,/data-chat-open="11"/);
+  assert.match(sideHtml,/data-chat-del="12"/);
+  assert.match(sideHtml,/周末爬山计划/);
+  assert.match(sideHtml,/3 轮/);
+  e('btnChatSidebar').onclick();
+  assert.equal(e('chatSidebarBackdrop').hidden,false);
+  assert.equal(c.window.__sgHandleBack(),true);
+  assert.equal(e('chatSidebarBackdrop').hidden,true);
 });

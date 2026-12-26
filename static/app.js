@@ -2326,6 +2326,13 @@ function askCopyText(res) {
   return lines.filter(Boolean).join("\n\n");
 }
 
+function cleanChatProse(text) {
+  return stripInternalRefTags(text)
+    .replace(/\[(?:日志|entry)[^\]]*$/i, "")
+    .replace(/[ \t]+([，。！？；：、,.!?;:])/g, "$1")
+    .trim();
+}
+
 function buildAskResponseHtml(res) {
   var cov = res.coverage || {};
   var byId = {};
@@ -2349,7 +2356,7 @@ function buildAskResponseHtml(res) {
     (cov.eventCount ? (" · " + esc(cov.eventCount) + " 条重要事件") : "") +
     "（" + esc(modeLabel) + "）" + modelTag + "</div>";
 
-  var answerHtml = mdWithRefs(res.answer || "未找到足够依据回答该问题。", res.sources).replace(/\n/g, "<br>");
+  var answerHtml = md(cleanChatProse(res.answer || "未找到足够依据回答该问题。")).replace(/\n/g, "<br>");
   var h = hasStructured
     ? (coverageHtml + '<div class="ask-section"><h4>回答</h4><div class="ask-claim">' + answerHtml + "</div></div>")
     : ('<div class="ask-answer-bubble">' + answerHtml + "</div>");
@@ -2429,7 +2436,7 @@ function renderAskResult(res) {
     for (var i = 0; i < _askTurns.length - 1; i++) {
       var t = _askTurns[i];
       h += '<div class="ask-turn-user">' + esc(t.question || "").replace(/\n/g, "<br>") + "</div>";
-      h += '<div class="ask-turn-ai">' + mdWithRefs((t.result && t.result.answer) || "", (t.result && t.result.sources) || []).replace(/\n/g, "<br>") + "</div>";
+      h += '<div class="ask-turn-ai">' + md(cleanChatProse((t.result && t.result.answer) || "")).replace(/\n/g, "<br>") + "</div>";
     }
     var lastTurn = _askTurns[_askTurns.length - 1];
     h += '<div class="ask-turn-user">' + esc((lastTurn && lastTurn.question) || "").replace(/\n/g, "<br>") + "</div>";
@@ -2490,21 +2497,93 @@ var _askFollowup = null;
 var _askTurns = [];
 var _activeThreadId = null;
 var _chatThreads = [];
+var _chatSidebarOpen = false;
+
+function setChatSidebarOpen(open) {
+  _chatSidebarOpen = !!open;
+  var card = $("askCard");
+  if (card && card.classList && card.classList.toggle) {
+    card.classList.toggle("sidebar-open", _chatSidebarOpen);
+  }
+  var bd = $("chatSidebarBackdrop");
+  if (bd) bd.hidden = !_chatSidebarOpen;
+  var btn = $("btnChatSidebar");
+  if (btn && btn.setAttribute) btn.setAttribute("aria-expanded", _chatSidebarOpen ? "true" : "false");
+}
+
+function deleteChatThreadById(tid) {
+  if (!tid) return;
+  if (typeof confirm === "function" && !confirm("删除这段对话记录？")) return;
+  var snapThreads = _chatThreads.slice();
+  var snapActive = _activeThreadId;
+  var snapTurns = _askTurns.slice();
+  var snapLast = _lastAsk;
+  var deletingActive = String(_activeThreadId) === String(tid);
+  _chatThreads = _chatThreads.filter(function (t) { return String(t.id) !== String(tid); });
+  if (deletingActive) {
+    resetAskChat();
+  } else {
+    renderChatThreadSelect();
+  }
+  toast("已删除对话");
+  api("DELETE", "/api/chats/" + tid).then(function () {
+    loadChatThreads();
+  }).catch(function (err) {
+    _chatThreads = snapThreads;
+    _activeThreadId = snapActive;
+    _askTurns = snapTurns;
+    _lastAsk = snapLast;
+    renderChatThreadSelect();
+    if (deletingActive && snapLast && snapLast.result) renderAskResult(snapLast.result);
+    toast("删除失败，已恢复：" + (err.message || err));
+  });
+}
 
 function renderChatThreadSelect() {
   var sel = $("askThreadSelect");
-  if (!sel) return;
   var cur = _activeThreadId ? String(_activeThreadId) : "";
-  var h = '<option value="">＋ 新对话</option>';
-  _chatThreads.forEach(function (t) {
-    var dateTag = (t.updatedAt || "").slice(5, 10);
-    var label = (dateTag ? dateTag + " · " : "") + (t.title || "新对话") + (t.messageCount ? " (" + Math.ceil(t.messageCount / 2) + "轮)" : "");
-    h += '<option value="' + esc(t.id) + '"' + (cur === String(t.id) ? " selected" : "") + ">" + esc(label) + "</option>";
-  });
-  sel.innerHTML = h;
-  sel.value = cur;
+  var activeTitle = "新对话";
+  if (sel) {
+    var h = '<option value="">＋ 新对话</option>';
+    _chatThreads.forEach(function (t) {
+      var dateTag = (t.updatedAt || "").slice(5, 10);
+      var label = (dateTag ? dateTag + " · " : "") + (t.title || "新对话") + (t.messageCount ? " (" + Math.ceil(t.messageCount / 2) + "轮)" : "");
+      if (cur === String(t.id)) activeTitle = t.title || "新对话";
+      h += '<option value="' + esc(t.id) + '"' + (cur === String(t.id) ? " selected" : "") + ">" + esc(label) + "</option>";
+    });
+    sel.innerHTML = h;
+    sel.value = cur;
+  } else {
+    _chatThreads.forEach(function (t) {
+      if (cur === String(t.id)) activeTitle = t.title || "新对话";
+    });
+  }
+  var titleEl = $("chatCurrentTitle");
+  if (titleEl) titleEl.textContent = activeTitle;
   var delBtn = $("btnAskDeleteThread");
   if (delBtn) delBtn.hidden = !_activeThreadId;
+
+  var listEl = $("chatThreadList");
+  if (!listEl) return;
+  if (!_chatThreads.length) {
+    listEl.innerHTML = '<div class="chat-thread-empty">还没有历史对话<br>发一句话就会自动保存</div>';
+    return;
+  }
+  var today = todayKey();
+  listEl.innerHTML = _chatThreads.map(function (t) {
+    var isActive = cur === String(t.id);
+    var upd = (t.updatedAt || "").slice(0, 10);
+    var dateTag = upd === today ? "今天" : (upd ? upd.slice(5, 10) : "");
+    var rounds = t.messageCount ? (Math.ceil(t.messageCount / 2) + " 轮") : "";
+    var meta = [dateTag, rounds].filter(Boolean).join(" · ");
+    return '<div class="chat-thread-item' + (isActive ? " active" : "") + '">' +
+      '<button type="button" class="chat-thread-open" data-chat-open="' + esc(t.id) + '">' +
+        '<span class="chat-thread-title">' + esc(t.title || "新对话") + '</span>' +
+        (meta ? '<span class="chat-thread-meta">' + esc(meta) + '</span>' : '') +
+      '</button>' +
+      '<button type="button" class="chat-thread-del" data-chat-del="' + esc(t.id) + '" aria-label="删除此对话" title="删除">×</button>' +
+    '</div>';
+  }).join("");
 }
 
 function loadChatThreads() {
@@ -2588,36 +2667,47 @@ if ($("askThreadSelect")) {
     openChatThread(val ? +val : null);
   });
 }
-if ($("btnAskNewThread")) {
-  $("btnAskNewThread").onclick = function () {
-    resetAskChat();
-    var q = $("askQuestion");
-    if (q) { q.value = ""; q.focus(); }
+if ($("chatThreadList")) {
+  $("chatThreadList").addEventListener("click", function (e) {
+    var del = e.target.closest ? e.target.closest("[data-chat-del]") : null;
+    if (del) {
+      e.stopPropagation();
+      deleteChatThreadById(+del.getAttribute("data-chat-del"));
+      return;
+    }
+    var open = e.target.closest ? e.target.closest("[data-chat-open]") : null;
+    if (open) {
+      openChatThread(+open.getAttribute("data-chat-open"));
+      setChatSidebarOpen(false);
+    }
+  });
+}
+if ($("btnChatSidebar")) {
+  $("btnChatSidebar").onclick = function () {
+    setChatSidebarOpen(!_chatSidebarOpen);
   };
+}
+if ($("btnChatSidebarClose")) {
+  $("btnChatSidebarClose").onclick = function () { setChatSidebarOpen(false); };
+}
+if ($("chatSidebarBackdrop")) {
+  $("chatSidebarBackdrop").onclick = function () { setChatSidebarOpen(false); };
+}
+function startNewChat() {
+  resetAskChat();
+  setChatSidebarOpen(false);
+  var q = $("askQuestion");
+  if (q) { q.value = ""; q.focus(); }
+}
+if ($("btnAskNewThread")) {
+  $("btnAskNewThread").onclick = startNewChat;
+}
+if ($("btnChatNewQuick")) {
+  $("btnChatNewQuick").onclick = startNewChat;
 }
 if ($("btnAskDeleteThread")) {
   $("btnAskDeleteThread").onclick = function () {
-    if (!_activeThreadId) return;
-    if (typeof confirm === "function" && !confirm("删除这段对话记录？")) return;
-    var tid = _activeThreadId;
-    var snapThreads = _chatThreads.slice();
-    var snapTurns = _askTurns.slice();
-    var snapLast = _lastAsk;
-    // 乐观删除：立即清屏并从下拉列表移除，失败时恢复
-    _chatThreads = _chatThreads.filter(function (t) { return t.id !== tid; });
-    resetAskChat();
-    toast("已删除对话");
-    api("DELETE", "/api/chats/" + tid).then(function () {
-      loadChatThreads();
-    }).catch(function (err) {
-      _chatThreads = snapThreads;
-      _activeThreadId = tid;
-      _askTurns = snapTurns;
-      _lastAsk = snapLast;
-      renderChatThreadSelect();
-      if (snapLast && snapLast.result) renderAskResult(snapLast.result);
-      toast("删除失败，已恢复：" + (err.message || err));
-    });
+    deleteChatThreadById(_activeThreadId);
   };
 }
 
@@ -2734,12 +2824,13 @@ function renderAskStreaming(question, previewText) {
   for (var i = 0; i < _askTurns.length; i++) {
     var t = _askTurns[i];
     h += '<div class="ask-turn-user">' + esc(t.question || "").replace(/\n/g, "<br>") + "</div>";
-    h += '<div class="ask-turn-ai">' + mdWithRefs((t.result && t.result.answer) || "", (t.result && t.result.sources) || []).replace(/\n/g, "<br>") + "</div>";
+    h += '<div class="ask-turn-ai">' + md(cleanChatProse((t.result && t.result.answer) || "")).replace(/\n/g, "<br>") + "</div>";
   }
   h += '<div class="ask-turn-user">' + esc(question || "").replace(/\n/g, "<br>") + "</div>";
+  var cleanPrev = cleanChatProse(previewText);
   h += '<div class="ask-turn-ai ask-streaming" id="askStreamBubble">' +
-    (previewText
-      ? (md(previewText).replace(/\n/g, "<br>") + '<span class="ask-cursor" aria-hidden="true"></span>')
+    (cleanPrev
+      ? (md(cleanPrev).replace(/\n/g, "<br>") + '<span class="ask-cursor" aria-hidden="true"></span>')
       : '<span class="hint">' + (_askDeep ? '正在结合记忆深度思考…' : '正在结合你的记忆思考…') + '</span>') +
     "</div></div>";
   box.innerHTML = h;
@@ -2749,7 +2840,9 @@ function renderAskStreaming(question, previewText) {
 function updateAskStreamBubble(previewText) {
   var el = $("askStreamBubble");
   if (!el) return;
-  el.innerHTML = md(previewText).replace(/\n/g, "<br>") + '<span class="ask-cursor" aria-hidden="true"></span>';
+  var cleanPrev = cleanChatProse(previewText);
+  if (!cleanPrev) return;
+  el.innerHTML = md(cleanPrev).replace(/\n/g, "<br>") + '<span class="ask-cursor" aria-hidden="true"></span>';
   scrollChatToBottom();
 }
 
@@ -2908,6 +3001,10 @@ window.__sgIncomingShare = function (text) {
 };
 
 window.__sgHandleBack = function () {
+  if (_chatSidebarOpen) {
+    setChatSidebarOpen(false);
+    return true;
+  }
   if (_editingEntry) {
     _editingEntry = null;
     renderLog();

@@ -11,7 +11,7 @@
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="apple-touch-icon" href="/icon192.png">
 <link rel="icon" type="image/png" href="/icon192.png">
-<link rel="stylesheet" href="/style.css?v=37">
+<link rel="stylesheet" href="/style.css?v=38">
 </head>
 <body>
 
@@ -174,62 +174,78 @@
 <!-- 对话 -->
 <section id="pane-chat" class="pane pane-chat" hidden>
   <div class="card chat-shell" id="askCard">
-    <div class="chat-topbar">
-      <div class="row ask-thread-bar" id="askThreadBar">
-        <select id="askThreadSelect" aria-label="历史对话列表" style="flex:1">
-          <option value="">＋ 新对话</option>
-        </select>
-        <button type="button" class="btn ghost small" id="btnAskNewThread">新对话</button>
-        <button type="button" class="btn danger small" id="btnAskDeleteThread" hidden>删除</button>
+    <div class="chat-sidebar-backdrop" id="chatSidebarBackdrop" hidden></div>
+    <aside class="chat-sidebar" id="chatSidebar" aria-label="历史对话侧边栏">
+      <div class="chat-sidebar-head">
+        <strong>历史对话</strong>
+        <button type="button" class="btn ghost small chat-sidebar-close" id="btnChatSidebarClose" aria-label="关闭侧边栏">×</button>
       </div>
-      <div class="row chat-meta-row">
-        <details class="chat-scope-details" style="flex:1">
-          <summary class="chat-scope-toggle">记忆范围设置</summary>
-          <div class="chat-scope-panel">
-            <select id="askRange" aria-label="检索时间范围" style="width:100%">
-              <option value="all">全部记忆与日志</option>
-              <option value="30d">最近 30 天（近一月）</option>
-              <option value="7d">最近 7 天</option>
-              <option value="90d">最近 90 天</option>
-              <option value="custom">自定义日期范围</option>
-            </select>
-            <div class="row search-dates" id="askCustomDates" hidden>
-              <input type="date" id="askStart" aria-label="提问起始日期">
-              <span class="hint">至</span>
-              <input type="date" id="askEnd" aria-label="提问结束日期">
-            </div>
-          </div>
-        </details>
-        <button type="button" class="btn ghost small btn-deep active" id="btnAskDeep" aria-pressed="true">深度思考：开</button>
+      <div class="chat-sidebar-new">
+        <button type="button" class="btn small" id="btnAskNewThread" style="width:100%">＋ 新建对话</button>
       </div>
-    </div>
+      <div class="chat-thread-list" id="chatThreadList"></div>
+      <select id="askThreadSelect" aria-label="历史对话列表" hidden>
+        <option value="">＋ 新对话</option>
+      </select>
+    </aside>
 
-    <div class="chat-messages" id="chatMessages">
-      <div class="chat-welcome" id="askWelcome">
-        <div class="chat-welcome-title">和拾光随便聊聊</div>
-        <p class="hint" style="margin:4px 0 12px">想聊什么都可以——闲聊、吐槽、梳理想法、查过去或问建议，我会结合你的核心记忆档案、重要事件与历史日志回答。只读不改写记录。</p>
-        <div class="row ask-chips" id="askChips">
-          <button type="button" class="btn ghost small" data-ask-chip="随便聊聊我最近的状态吧，你觉得我这阵子怎么样？">聊聊近况</button>
-          <button type="button" class="btn ghost small" data-ask-chip="结合你对我的了解，我最近最值得专注的一件事是什么？">结合记忆聊方向</button>
-          <button type="button" class="btn ghost small" data-ask-chip="结合我最近的记录和个人档案，下一步有什么具体建议？">下一步建议</button>
-          <button type="button" class="btn ghost small" data-ask-chip="这段时间哪些天情绪不好或烦躁，当时写了什么？">查情绪与记录</button>
+    <div class="chat-main">
+      <div class="chat-topbar">
+        <div class="row chat-top-main">
+          <button type="button" class="btn ghost small chat-menu-btn" id="btnChatSidebar" aria-label="展开历史对话侧边栏" aria-expanded="false">☰</button>
+          <span class="chat-current-title" id="chatCurrentTitle">新对话</span>
+          <button type="button" class="btn ghost small btn-deep active" id="btnAskDeep" aria-pressed="true">深度思考：开</button>
+          <button type="button" class="btn ghost small chat-new-quick" id="btnChatNewQuick" aria-label="新建对话" title="新建对话">＋</button>
+        </div>
+        <div class="row chat-meta-row" id="askThreadBar">
+          <details class="chat-scope-details" style="flex:1">
+            <summary class="chat-scope-toggle">记忆范围设置</summary>
+            <div class="chat-scope-panel">
+              <select id="askRange" aria-label="检索时间范围" style="width:100%">
+                <option value="all">全部记忆与日志</option>
+                <option value="30d">最近 30 天（近一月）</option>
+                <option value="7d">最近 7 天</option>
+                <option value="90d">最近 90 天</option>
+                <option value="custom">自定义日期范围</option>
+              </select>
+              <div class="row search-dates" id="askCustomDates" hidden>
+                <input type="date" id="askStart" aria-label="提问起始日期">
+                <span class="hint">至</span>
+                <input type="date" id="askEnd" aria-label="提问结束日期">
+              </div>
+            </div>
+          </details>
+          <button type="button" class="btn danger small" id="btnAskDeleteThread" hidden>删除当前</button>
         </div>
       </div>
-      <div id="askResult" hidden></div>
-    </div>
 
-    <div class="chat-dock">
-      <div class="row ask-followup-bar" id="askFollowupBar" hidden>
-        <span class="hint" id="askFollowupLabel">正在接着上一轮追问</span>
-        <button type="button" class="btn ghost small" id="btnAskFollowupCancel">取消追问</button>
+      <div class="chat-messages" id="chatMessages">
+        <div class="chat-welcome" id="askWelcome">
+          <div class="chat-welcome-title">和拾光随便聊聊</div>
+          <p class="hint" style="margin:4px 0 12px">想聊什么都可以——闲聊、吐槽、梳理想法、查过去或问建议，我会结合你的核心记忆档案、重要事件与历史日志回答。只读不改写记录。</p>
+          <div class="row ask-chips" id="askChips">
+            <button type="button" class="btn ghost small" data-ask-chip="随便聊聊我最近的状态吧，你觉得我这阵子怎么样？">聊聊近况</button>
+            <button type="button" class="btn ghost small" data-ask-chip="结合你对我的了解，我最近最值得专注的一件事是什么？">结合记忆聊方向</button>
+            <button type="button" class="btn ghost small" data-ask-chip="结合我最近的记录和个人档案，下一步有什么具体建议？">下一步建议</button>
+            <button type="button" class="btn ghost small" data-ask-chip="这段时间哪些天情绪不好或烦躁，当时写了什么？">查情绪与记录</button>
+          </div>
+        </div>
+        <div id="askResult" hidden></div>
       </div>
-      <div class="review-notice" id="askError" hidden></div>
-      <div class="chat-dock-status" id="askStatus"></div>
-      <div class="chat-input-row">
-        <textarea id="askQuestion" rows="2" placeholder="想聊什么都可以，我会结合你的记忆回答…"></textarea>
-        <div class="chat-send-col">
-          <button type="button" class="btn small" id="btnAsk">发送</button>
-          <button type="button" class="btn ghost small" id="btnAskCancel" hidden>取消</button>
+
+      <div class="chat-dock">
+        <div class="row ask-followup-bar" id="askFollowupBar" hidden>
+          <span class="hint" id="askFollowupLabel">正在接着上一轮追问</span>
+          <button type="button" class="btn ghost small" id="btnAskFollowupCancel">取消追问</button>
+        </div>
+        <div class="review-notice" id="askError" hidden></div>
+        <div class="chat-dock-status" id="askStatus"></div>
+        <div class="chat-input-row">
+          <textarea id="askQuestion" rows="2" placeholder="想聊什么都可以，我会结合你的记忆回答…"></textarea>
+          <div class="chat-send-col">
+            <button type="button" class="btn small" id="btnAsk">发送</button>
+            <button type="button" class="btn ghost small" id="btnAskCancel" hidden>取消</button>
+          </div>
         </div>
       </div>
     </div>
@@ -271,6 +287,6 @@
 </nav>
 <div class="toast" id="toast"></div>
 
-<script src="/app.js?v=46"></script>
+<script src="/app.js?v=48"></script>
 </body>
 </html>
