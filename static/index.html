@@ -11,7 +11,7 @@
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="apple-touch-icon" href="/icon192.png">
 <link rel="icon" type="image/png" href="/icon192.png">
-<link rel="stylesheet" href="/style.css?v=34">
+<link rel="stylesheet" href="/style.css?v=35">
 </head>
 <body>
 
@@ -71,21 +71,34 @@
     </div>
     <p class="hint" id="modeHint" hidden></p>
     <div class="composer-actions">
-      <button class="btn ghost" id="btnNoteImport">导入 TXT（可多选）</button>
-      <input type="file" id="fileNoteImport" accept=".txt,text/plain" multiple hidden>
+      <button class="btn ghost" id="btnNoteImport">导入 TXT/MD（可多选）</button>
+      <input type="file" id="fileNoteImport" accept=".txt,.md,text/plain,text/markdown" multiple hidden>
       <button class="btn" id="btnProcess">提交并处理</button>
     </div>
     <p class="hint" id="procHint">通常约 30–60 秒。原文保存后可以离开，稍后回来查看。</p>
   </div>
   <div class="card batch-import-card" id="batchImportCard" hidden>
     <div class="row" style="justify-content:space-between;align-items:center">
-      <h2 style="font-size:16px;margin:0">批量导入 TXT</h2>
+      <h2 style="font-size:16px;margin:0">批量导入 TXT / MD</h2>
       <span class="hint" id="batchImportCount"></span>
+    </div>
+    <div class="row batch-date-tool" id="batchDateTool">
+      <span class="hint" style="margin:0">按连续日期倒排：</span>
+      <input type="date" id="batchSeqStart" aria-label="倒排起始日期">
+      <button type="button" class="btn ghost small" id="btnBatchSeqFill">套用</button>
     </div>
     <div class="batch-import-list" id="batchImportList"></div>
     <div class="batch-import-mode">
-      <label><input type="radio" name="batchMode" value="direct" checked> 极速直接存进时间轴（不等待 AI，需要时可点重新分析）</label>
+      <label><input type="radio" name="batchMode" value="direct" checked> 极速直接存进时间轴（不等待 AI，进时间轴后可单篇或一键补齐分析）</label>
       <label><input type="radio" name="batchMode" value="queue"> 后台排队 AI 分析（提交后可离开页面）</label>
+    </div>
+    <div class="row batch-ai-mode" id="batchAiModeRow" hidden>
+      <label class="hint" for="batchAiMode" style="margin:0">分析模式</label>
+      <select id="batchAiMode">
+        <option value="/快速">/快速 · 整理 + 总结 + 建议（批量推荐，更快）</option>
+        <option value="">日常记录与复盘 · 完整分析</option>
+        <option value="/只润色">/只润色 · 仅整理正文</option>
+      </select>
     </div>
     <div class="row" style="margin-top:10px;justify-content:flex-end;gap:8px">
       <button type="button" class="btn ghost small" id="btnBatchAddMore">继续添加</button>
@@ -235,6 +248,6 @@
 </nav>
 <div class="toast" id="toast"></div>
 
-<script src="/app.js?v=41"></script>
+<script src="/app.js?v=42"></script>
 </body>
 </html>

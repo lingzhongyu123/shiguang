@@ -344,7 +344,31 @@ class BatchImportBody(BaseModel):
 
 def _run_batch_jobs(specs):
     for jid, pbody in specs:
-        _run_process(jid, pbody)
+        try:
+            _run_process(jid, pbody)
+        except Exception:
+            pass
+
+
+def _run_batch_reprocess_jobs(specs):
+    for jid, eid, expected_ver, attempt in specs:
+        try:
+            _run_reprocess(jid, eid, expected_ver, attempt)
+        except Exception:
+            pass
+
+
+def _run_mixed_jobs(specs):
+    for item in specs:
+        try:
+            if item[0] == "reprocess":
+                _, jid, eid, expected_ver, attempt = item
+                _run_reprocess(jid, eid, expected_ver, attempt)
+            else:
+                _, jid, pbody, attempt = item
+                _run_process(jid, pbody, attempt)
+        except Exception:
+            pass
 
 
 @app.post("/api/batch-import", dependencies=[Depends(auth.require_login)])
@@ -452,6 +476,96 @@ def delete_job(jid: str):
                 if cur.fetchone():
                     raise HTTPException(status_code=409, detail="记录已完成，请到日志页查看或删除")
     return {"ok": True}
+
+
+@app.post("/api/jobs/retry-all", dependencies=[Depends(auth.require_login)])
+def retry_all_failed_jobs(tasks: BackgroundTasks):
+    """一键重试全部失败任务（顺序排队执行，单条失败不中断后续任务）。"""
+    specs = []
+    job_ids = []
+    with db.db() as conn:
+        _touch_worker_lease(conn, BOOT_ID, stopped=0)
+        with conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cur:
+            _reap_stale_jobs(cur)
+            cur.execute(
+                "SELECT * FROM jobs WHERE status='failed' AND entry_id IS NULL"
+                " ORDER BY created_at ASC LIMIT 50"
+            )
+            rows = list(cur.fetchall())
+            for row in rows:
+                jid = row["id"]
+                attempt = int(row.get("attempt") or 0) + 1
+                target_eid = row.get("target_entry_id")
+                if target_eid is not None:
+                    cur.execute("SELECT content_version FROM entries WHERE id=%s", (int(target_eid),))
+                    ent = cur.fetchone()
+                    if not ent:
+                        continue
+                    expected_ver = int(ent.get("content_version") or 1)
+                    cur.execute(
+                        "UPDATE jobs SET status='queued',stage='',error='',preview='',attempt=%s,expected_version=%s,worker_id=%s,"
+                        " updated_at=to_char(now() AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI:SS')"
+                        " WHERE id=%s AND status='failed' AND entry_id IS NULL",
+                        (attempt, expected_ver, BOOT_ID, jid),
+                    )
+                    if cur.rowcount:
+                        specs.append(("reprocess", jid, int(target_eid), expected_ver, attempt))
+                        job_ids.append(jid)
+                else:
+                    cur.execute(
+                        "UPDATE jobs SET status='queued',stage='',error='',preview='',attempt=%s,worker_id=%s,"
+                        " updated_at=to_char(now() AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI:SS')"
+                        " WHERE id=%s AND status='failed' AND entry_id IS NULL",
+                        (attempt, BOOT_ID, jid),
+                    )
+                    if cur.rowcount:
+                        pbody = ProcessBody(
+                            raw=row["raw"] or "",
+                            mode=row["mode"] or "",
+                            date=row["date"] or (row["created_at"] or "")[:10],
+                        )
+                        specs.append(("process", jid, pbody, attempt))
+                        job_ids.append(jid)
+    if specs:
+        tasks.add_task(_run_mixed_jobs, specs)
+    return {"ok": True, "retried": len(job_ids), "jobIds": job_ids}
+
+
+@app.post("/api/entries/analyze-imported", dependencies=[Depends(auth.require_login)])
+def analyze_imported_entries(tasks: BackgroundTasks):
+    """把尚未生成 AI 理解的极速导入日志（model='import'）加入后台顺序补齐队列。"""
+    specs = []
+    entry_ids = []
+    with db.db() as conn:
+        _touch_worker_lease(conn, BOOT_ID, stopped=0)
+        with conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cur:
+            _reap_stale_jobs(cur)
+            cur.execute(
+                "SELECT id, date, mode, raw, content_version FROM entries"
+                " WHERE model='import' AND COALESCE(understanding,'')='' AND COALESCE(summary,'')=''"
+                " ORDER BY date DESC, id DESC LIMIT 50"
+            )
+            rows = list(cur.fetchall())
+            for r in rows:
+                eid = int(r["id"])
+                expected_ver = int(r.get("content_version") or 1)
+                cur.execute(
+                    "SELECT id FROM jobs WHERE target_entry_id=%s AND status IN ('queued','running') LIMIT 1",
+                    (eid,),
+                )
+                if cur.fetchone():
+                    continue
+                jid = uuid.uuid4().hex
+                cur.execute(
+                    "INSERT INTO jobs(id,status,raw,mode,date,target_entry_id,expected_version,worker_id)"
+                    " VALUES(%s,'queued',%s,%s,%s,%s,%s,%s)",
+                    (jid, r["raw"] or "", r["mode"] or "", r["date"] or dates.today(), eid, expected_ver, BOOT_ID),
+                )
+                specs.append((jid, eid, expected_ver, 0))
+                entry_ids.append(eid)
+    if specs:
+        tasks.add_task(_run_batch_reprocess_jobs, specs)
+    return {"ok": True, "queued": len(specs), "entryIds": entry_ids, "jobIds": [s[0] for s in specs]}
 
 
 @app.post("/api/jobs/{jid}/retry", dependencies=[Depends(auth.require_login)])

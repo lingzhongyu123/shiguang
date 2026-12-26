@@ -682,3 +682,63 @@ test('streamAsk parses SSE preview and done events incrementally',async ()=>{
   assert.deepEqual(previews,['先说第一句','先说第一句，再补第二句']);
   assert.equal(res.answer,'先说第一句，再补第二句');
 });
+
+test('batch import uses lastModified fallback, dedups, fills descending dates, submits queue cleanly, and renders import analyze actions',async ()=>{
+  const calls=[];
+  const {context:c,element:e}=harness({
+    FileReader:class {
+      readAsArrayBuffer(f){
+        this.result=new TextEncoder().encode(f._content).buffer;
+        this.onload();
+      }
+    },
+    fetch:async (url,opts)=>{
+      calls.push({url,method:(opts&&opts.method)||'GET',body:opts&&opts.body?JSON.parse(opts.body):null});
+      if (url==='/api/batch-import') return {ok:true,status:200,json:async ()=>({ok:true,created:2,skipped:0,jobIds:['j1','j2']})};
+      if (url==='/api/jobs') return {ok:true,status:200,json:async ()=>[]};
+      return {ok:true,status:200,json:async ()=>({})};
+    }
+  });
+  const ts=new Date(2026,11,15,10,30,0).getTime();
+  const info=c.guessNoteDateInfo('现在是北京时间的1030.txt','现在是北京时间的10:30，今天很平静',ts);
+  assert.equal(info.date,'2026-12-15');
+  assert.equal(info.source,'文件时间');
+
+  // Supports .md + dedups identical content + preserves order
+  c.$('fileNoteImport').onchange({target:{files:[
+    {name:'b.md',size:20,lastModified:ts,_content:'第二篇内容'},
+    {name:'a.txt',size:20,lastModified:ts,_content:'第一篇内容'},
+    {name:'a_copy.txt',size:20,lastModified:ts,_content:'第一篇内容'}
+  ],value:'x'}});
+  await new Promise(r=>setImmediate(r));
+  assert.match(e('batchImportCount').textContent,/2 篇/);
+  assert.match(e('batchImportList').innerHTML,/文件时间/);
+
+  // Descending sequential date fill
+  e('batchSeqStart').value='2026-12-25';
+  e('btnBatchSeqFill').onclick();
+  assert.match(e('batchImportList').innerHTML,/value="2026-12-25"/);
+  assert.match(e('batchImportList').innerHTML,/value="2026-12-24"/);
+
+  // Queue mode submit calls /api/batch-import + /api/jobs (no loadUnfinished ReferenceError!)
+  e('query').value='queue';
+  e('batchAiMode').value='/快速';
+  e('btnBatchSubmit').onclick();
+  await new Promise(r=>setTimeout(r,15));
+  const batchReq=calls.find(x=>x.url==='/api/batch-import');
+  assert.ok(batchReq);
+  assert.equal(batchReq.body.analyze,true);
+  assert.equal(batchReq.body.mode,'/快速');
+  assert.ok(calls.some(x=>x.url==='/api/jobs'));
+
+  // Imported entry shows AI analyze button & log bar; failed jobs >=2 shows retry-all button
+  c.state.entries=[{id:55,date:'2026-12-25',model:'import',polished:'原样导入正文',raw:'原样导入正文',understanding:'',summary:'',advice:[]}];
+  c.renderLog();
+  assert.match(e('logList').innerHTML,/id="btnAnalyzeImported"/);
+  assert.match(e('logList').innerHTML,/生成 AI 理解与复盘/);
+  c.renderJobs([
+    {id:'f1',status:'failed',date:'2026-12-24',raw:'a',created_at:'2026-12-24 10:00:00'},
+    {id:'f2',status:'failed',date:'2026-12-25',raw:'b',created_at:'2026-12-25 10:00:00'}
+  ]);
+  assert.match(e('unfinishedBox').innerHTML,/id="btnRetryAllJobs"/);
+});

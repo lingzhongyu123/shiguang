@@ -1660,6 +1660,44 @@ class EndpointFeatureTests(unittest.TestCase):
         self.assertEqual(done_data["sources"][0]["id"], eid)
         self.assertIsInstance(done_data["threadId"], int)
 
+    def test_analyze_imported_retry_all_jobs_and_batch_fault_isolation(self):
+        # 1. Fault isolation: exception on item 1 never blocks item 2
+        ran = []
+        def flaky(jid, _body):
+            ran.append(jid)
+            if jid == "j1":
+                raise RuntimeError("transient boom")
+        with patch.object(main, "_run_process", side_effect=flaky):
+            main._run_batch_jobs([("j1", main.ProcessBody(raw="a")), ("j2", main.ProcessBody(raw="b"))])
+        self.assertEqual(ran, ["j1", "j2"])
+
+        # 2. Direct import -> analyze-imported queues both and avoids duplicates on second call
+        self.client.post("/api/batch-import", json={
+            "analyze": False,
+            "items": [
+                {"date": "2026-12-20", "raw": "极速导入第一篇"},
+                {"date": "2026-12-21", "raw": "极速导入第二篇"},
+            ],
+        })
+        with patch.object(main, "_run_batch_reprocess_jobs") as mock_rep:
+            a1 = self.client.post("/api/entries/analyze-imported")
+        self.assertEqual(a1.status_code, 200)
+        self.assertEqual(a1.json()["queued"], 2)
+        mock_rep.assert_called_once()
+        with patch.object(main, "_run_batch_reprocess_jobs") as mock_rep2:
+            a2 = self.client.post("/api/entries/analyze-imported")
+        self.assertEqual(a2.json()["queued"], 0)
+        mock_rep2.assert_not_called()
+
+        # 3. Retry-all re-queues multiple failed jobs in one click
+        self.sqlite_conn.execute("UPDATE jobs SET status='failed', error='重启中断'")
+        self.sqlite_conn.commit()
+        with patch.object(main, "_run_mixed_jobs") as mock_mix:
+            rr = self.client.post("/api/jobs/retry-all")
+        self.assertEqual(rr.status_code, 200)
+        self.assertEqual(rr.json()["retried"], 2)
+        mock_mix.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

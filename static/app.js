@@ -770,6 +770,11 @@ function buildReaderHtml(e, animate) {
     card += '<div class="review-notice"><div>正文已修改。旧复盘、记忆和事件尚未重新核对，请勿直接沿用其中的事实。</div>' +
       '<div class="row" style="margin-top:6px"><button type="button" class="btn small" data-reprocess="' + e.id + '"' +
       (repBusy ? ' disabled' : '') + '>' + (repBusy ? '正在按修订正文重新分析…' : '按修订正文重新分析') + '</button></div></div>';
+  } else if (e.model === "import" && !e.understanding && !e.summary) {
+    var impBusy = !!_reprocessing[e.id];
+    card += '<div class="review-notice"><div>这篇日志为极速导入，尚未生成 AI 理解与复盘。</div>' +
+      '<div class="row" style="margin-top:6px"><button type="button" class="btn small" data-reprocess="' + e.id + '"' +
+      (impBusy ? ' disabled' : '') + '>' + (impBusy ? '正在生成 AI 理解…' : '生成 AI 理解与复盘') + '</button></div></div>';
   }
   card += '<div class="etabs">' +
     '<button type="button"' + (tab === "整理" ? ' class="active"' : "") + ' data-et="整理">整理</button>' +
@@ -1107,14 +1112,41 @@ function renderLog(opts) {
     '</div>';
   }
 
+  var unanalyzedImports = (state.entries || []).filter(function (e) {
+    return e && e.model === "import" && !e.understanding && !e.summary;
+  });
+  var importBarHtml = unanalyzedImports.length
+    ? '<div class="card import-analyze-bar"><div class="row" style="justify-content:space-between;align-items:center;gap:8px">' +
+        '<span class="hint" style="margin:0">有 <b>' + unanalyzedImports.length + '</b> 篇极速导入日志尚未生成 AI 理解</span>' +
+        '<button type="button" class="btn ghost small" id="btnAnalyzeImported">一键后台补齐</button>' +
+      '</div></div>'
+    : "";
+
   var isSingleCard = visibleEntries.length === 1 && (state.selectedDate || !state.hasMoreEntries);
-  var h = pendingHtml +
+  var h = pendingHtml + importBarHtml +
     '<div class="tl-shell">' + tlHead +
       '<div class="tl-track' + (isSingleCard ? " single" : "") + '" id="tlTrack" role="tablist" aria-label="日志时间轴">' + cardsHtml + '</div>' +
     '</div>' +
     '<div id="tlReaderWrap">' + buildReaderHtml(selectedEntry, !!opts.animateReader) + '</div>';
 
   box.innerHTML = h;
+
+  var analyzeImpBtn = $("btnAnalyzeImported");
+  if (analyzeImpBtn) {
+    analyzeImpBtn.onclick = function () {
+      analyzeImpBtn.disabled = true;
+      analyzeImpBtn.textContent = "入队中…";
+      api("POST", "/api/entries/analyze-imported").then(function (res) {
+        refreshJobs();
+        toast(res.queued ? ("已将 " + res.queued + " 篇导入日志加入后台补齐队列，可离开页面") : "暂无待补齐日志");
+      }).catch(function (err) {
+        toast("入队失败：" + (err.message || err));
+      }).finally(function () {
+        analyzeImpBtn.disabled = false;
+        analyzeImpBtn.textContent = "一键后台补齐";
+      });
+    };
+  }
 
   var showAllTl = $("btnTimelineShowAll");
   if (showAllTl) showAllTl.onclick = function () { selectCalendarDate(""); };
@@ -1502,7 +1534,11 @@ function renderJobs(jobs) {
   var box = $('unfinishedBox');
   box.hidden = !jobs.length;
   var labels = {queued: '等待处理', running: '处理中', failed: '需要重新处理'};
-  box.innerHTML = '<h2>未完成记录</h2><p class="hint">以下原文已保存在服务器，换设备也能找回。</p>' + jobs.map(function (j) {
+  var failedCount = jobs.filter(function (j) { return j.status === 'failed'; }).length;
+  box.innerHTML = '<div class="row" style="justify-content:space-between;align-items:center">' +
+    '<h2 style="margin:0">未完成记录</h2>' +
+    (failedCount >= 2 ? '<button type="button" class="btn small" id="btnRetryAllJobs">全部重试 (' + failedCount + ')</button>' : '') +
+    '</div><p class="hint">以下原文已保存在服务器，换设备也能找回。</p>' + jobs.map(function (j) {
     var isReprocess = j.target_entry_id !== null && j.target_entry_id !== undefined;
     return '<details><summary>' + esc(j.date || j.created_at.slice(0,10)) + ' · ' + esc(labels[j.status]) +
       (isReprocess ? '（重新分析日志 #' + esc(j.target_entry_id) + '）' : '') + '</summary>' +
@@ -1513,6 +1549,21 @@ function renderJobs(jobs) {
       (j.status === 'failed' ? '重新处理' : '查看处理进度') + '</button>' +
       '<button class="btn small danger" data-delete-job="' + esc(j.id) + '">删除</button></div></details>';
   }).join('');
+  var retryAllBtn = $('btnRetryAllJobs');
+  if (retryAllBtn) {
+    retryAllBtn.onclick = function () {
+      retryAllBtn.disabled = true;
+      retryAllBtn.textContent = '正在重新入队…';
+      api('POST', '/api/jobs/retry-all').then(function (res) {
+        refreshJobs();
+        toast(res.retried ? ('已重新加入后台队列 ' + res.retried + ' 条，可离开页面等待') : '没有需要重试的任务');
+      }).catch(function (e) {
+        toast('全部重试失败：' + e.message);
+      }).finally(function () {
+        retryAllBtn.disabled = false;
+      });
+    };
+  }
   box.querySelectorAll('[data-delete-job]').forEach(function (b) {
     b.onclick = function () {
       if (!confirm("删除这条未完成记录？服务端保存的原文会被删除，正在处理的结果也会丢弃。")) return;
@@ -1664,32 +1715,45 @@ function validYmd(y, m, d) {
   return yi + '-' + ('0' + mi).slice(-2) + '-' + ('0' + di).slice(-2);
 }
 
-function guessNoteDate(fileName, text) {
+function guessNoteDateInfo(fileName, text, lastModified) {
   var today = todayKey();
   var nowY = +today.slice(0, 4);
-  var sources = [String(fileName || ''), String(text || '').slice(0, 160)];
+  var sources = [
+    { src: '文件名', str: String(fileName || '') },
+    { src: '正文', str: String(text || '').slice(0, 160) }
+  ];
   for (var i = 0; i < sources.length; i++) {
-    var s = sources[i];
+    var s = sources[i].str;
+    var label = sources[i].src;
     var m = s.match(/(20\d{2})[-/.年](\d{1,2})[-/.月](\d{1,2})/);
     if (m) {
       var d1 = validYmd(m[1], m[2], m[3]);
-      if (d1) return d1;
+      if (d1) return { date: d1, source: label };
     }
     m = s.match(/(?:^|\D)(20\d{2})(\d{2})(\d{2})(?:\D|$)/);
     if (m) {
       var d2 = validYmd(m[1], m[2], m[3]);
-      if (d2) return d2;
+      if (d2) return { date: d2, source: label };
     }
     m = s.match(/(?:^|[^\d])(\d{1,2})月(\d{1,2})日?/);
     if (m) {
       var d3 = validYmd(nowY, m[1], m[2]);
-      if (d3) return d3 > today ? (validYmd(nowY - 1, m[1], m[2]) || today) : d3;
+      if (d3) return { date: d3 > today ? (validYmd(nowY - 1, m[1], m[2]) || today) : d3, source: label };
     }
   }
   var head = String(text || '').slice(0, 40);
-  if (/前天/.test(head)) return shiftDay(today, -2);
-  if (/昨天/.test(head)) return shiftDay(today, -1);
-  return today;
+  if (/前天/.test(head)) return { date: shiftDay(today, -2), source: '正文' };
+  if (/昨天/.test(head)) return { date: shiftDay(today, -1), source: '正文' };
+  if (typeof lastModified === 'number' && isFinite(lastModified) && lastModified > 1420070400000) {
+    var dt = new Date(lastModified);
+    var fm = validYmd(dt.getFullYear(), dt.getMonth() + 1, dt.getDate());
+    if (fm && fm <= shiftDay(today, 1)) return { date: fm, source: '文件时间' };
+  }
+  return { date: today, source: '默认今天' };
+}
+
+function guessNoteDate(fileName, text, lastModified) {
+  return guessNoteDateInfo(fileName, text, lastModified).date;
 }
 
 function shiftDay(dateStr, delta) {
@@ -1703,7 +1767,7 @@ var _batchBusy = false;
 
 function readTxtFile(file) {
   return new Promise(function (resolve, reject) {
-    if (!/\.txt$/i.test(file.name)) { reject(new Error(file.name + ' 不是 TXT 文件')); return; }
+    if (!/\.(txt|md)$/i.test(file.name)) { reject(new Error(file.name + ' 不是 TXT/MD 文件')); return; }
     if (file.size > 1024 * 1024) { reject(new Error(file.name + ' 超过 1MB')); return; }
     var reader = new FileReader();
     reader.onerror = function () { reject(new Error(file.name + ' 读取失败')); };
@@ -1712,7 +1776,8 @@ function readTxtFile(file) {
         var text = decodeNote(reader.result).replace(/^\uFEFF/, '');
         if (!text.trim()) { reject(new Error(file.name + ' 没有文字')); return; }
         if (text.indexOf('\u0000') !== -1) { reject(new Error(file.name + ' 编码无法识别')); return; }
-        resolve({ name: file.name, raw: text, date: guessNoteDate(file.name, text) });
+        var info = guessNoteDateInfo(file.name, text, file.lastModified);
+        resolve({ name: file.name, raw: text, date: info.date, dateSource: info.source, expanded: false });
       } catch (e) {
         reject(new Error(file.name + ' 编码解析失败'));
       }
@@ -1730,16 +1795,24 @@ function renderBatchImport() {
     return;
   }
   card.hidden = false;
+  if ($('batchSeqStart') && !$('batchSeqStart').value) $('batchSeqStart').value = todayKey();
   $('batchImportCount').textContent = '已选 ' + _batchItems.length + ' 篇（最多 50 篇）';
   var html = '';
   for (var i = 0; i < _batchItems.length; i++) {
     var it = _batchItems[i];
-    var preview = it.raw.replace(/\s+/g, ' ').trim().slice(0, 32);
+    var clean = it.raw.trim();
+    var shortPrev = clean.replace(/\s+/g, ' ').slice(0, 32);
+    var fullPrev = clean.slice(0, 280) + (clean.length > 280 ? '…' : '');
     html += '<div class="batch-import-row">' +
-      '<input type="date" data-batch-date="' + i + '" value="' + esc(it.date) + '" aria-label="日志日期">' +
+      '<div class="batch-date-col">' +
+        '<input type="date" data-batch-date="' + i + '" value="' + esc(it.date) + '" aria-label="日志日期">' +
+        '<span class="batch-src-tag">' + esc(it.dateSource || '手动') + '</span>' +
+      '</div>' +
       '<div class="batch-import-meta">' +
-      '<div class="batch-import-name">' + esc(it.name) + '</div>' +
-      '<div class="batch-import-preview">' + esc(preview) + ' · ' + it.raw.trim().length + ' 字</div>' +
+        '<div class="batch-import-name">' + esc(it.name) + ' · ' + clean.length + ' 字</div>' +
+        '<div class="batch-import-preview' + (it.expanded ? ' expanded' : '') + '" data-batch-toggle="' + i + '" title="点此展开或收起正文预览">' +
+          (it.expanded ? esc(fullPrev).replace(/\n/g, '<br>') : (esc(shortPrev) + ' ▾')) +
+        '</div>' +
       '</div>' +
       '<button type="button" class="btn ghost small" data-batch-rm="' + i + '" aria-label="移除">×</button>' +
       '</div>';
@@ -1757,14 +1830,46 @@ if ($('batchImportList')) {
     var idx = e.target.getAttribute('data-batch-date');
     if (idx !== null && _batchItems[+idx]) {
       _batchItems[+idx].date = e.target.value || todayKey();
+      _batchItems[+idx].dateSource = '手动修改';
+      renderBatchImport();
     }
   });
   $('batchImportList').addEventListener('click', function (e) {
-    var btn = e.target.closest ? e.target.closest('[data-batch-rm]') : null;
-    if (!btn) return;
-    _batchItems.splice(+btn.getAttribute('data-batch-rm'), 1);
-    renderBatchImport();
+    var rm = e.target.closest ? e.target.closest('[data-batch-rm]') : null;
+    if (rm) {
+      _batchItems.splice(+rm.getAttribute('data-batch-rm'), 1);
+      renderBatchImport();
+      return;
+    }
+    var tog = e.target.closest ? e.target.closest('[data-batch-toggle]') : null;
+    if (tog) {
+      var idx = +tog.getAttribute('data-batch-toggle');
+      if (_batchItems[idx]) {
+        _batchItems[idx].expanded = !_batchItems[idx].expanded;
+        renderBatchImport();
+      }
+    }
   });
+}
+
+document.querySelectorAll('input[name="batchMode"]').forEach(function (radio) {
+  radio.addEventListener('change', function () {
+    var row = $('batchAiModeRow');
+    if (row) row.hidden = (radio.value !== 'queue' || !radio.checked);
+  });
+});
+
+if ($('btnBatchSeqFill')) {
+  $('btnBatchSeqFill').onclick = function () {
+    if (!_batchItems.length) return;
+    var base = ($('batchSeqStart') && $('batchSeqStart').value) || todayKey();
+    for (var i = 0; i < _batchItems.length; i++) {
+      _batchItems[i].date = shiftDay(base, -i);
+      _batchItems[i].dateSource = '连续倒排';
+    }
+    renderBatchImport();
+    toast('已从 ' + base + ' 起按天倒排 ' + _batchItems.length + ' 篇日期');
+  };
 }
 
 if ($('btnBatchAddMore')) {
@@ -1782,18 +1887,19 @@ if ($('btnBatchSubmit')) {
     if (_batchBusy || !_batchItems.length) return;
     var modeEl = document.querySelector('input[name="batchMode"]:checked');
     var analyze = modeEl ? modeEl.value === 'queue' : false;
+    var aiMode = analyze && $('batchAiMode') ? ($('batchAiMode').value || '') : '';
     _batchBusy = true;
     renderBatchImport();
     api('POST', '/api/batch-import', {
       items: _batchItems.map(function (it) { return { date: it.date || todayKey(), raw: it.raw }; }),
       analyze: analyze,
-      mode: ''
+      mode: aiMode
     }).then(function (res) {
       _batchItems = [];
       _batchBusy = false;
       renderBatchImport();
       if (analyze) {
-        loadUnfinished();
+        refreshJobs();
         toast('已加入后台分析队列 ' + res.created + ' 篇' + (res.skipped ? '，跳过重复 ' + res.skipped + ' 篇' : ''));
       } else {
         refreshAll();
@@ -1814,7 +1920,7 @@ $('fileNoteImport').onchange = function (event) {
   if (!files.length) return;
   if (files.length === 1 && !_batchItems.length) {
     var file = files[0];
-    if (!/\.txt$/i.test(file.name)) { toast('请在备忘录中导出 TXT 文件后选择'); return; }
+    if (!/\.(txt|md)$/i.test(file.name)) { toast('请在备忘录中导出 TXT 或 MD 文件后选择'); return; }
     if (file.size > 1024 * 1024) { toast('文本超过 1MB，请拆分后导入'); return; }
     var reader = new FileReader();
     reader.onerror = function () { toast('文件读取失败，请重新选择'); };
@@ -1825,9 +1931,14 @@ $('fileNoteImport').onchange = function (event) {
         if (text.indexOf('\u0000') !== -1) { toast('无法识别文本编码，请重新导出 TXT'); return; }
         var input = $('inRaw');
         input.value = input.value + (input.value ? '\n\n' : '') + text;
+        var info = guessNoteDateInfo(file.name, text, file.lastModified);
+        var dateEl = $('inDate');
+        if (dateEl && info.source !== '默认今天' && (!dateEl.value || dateEl.value === todayKey())) {
+          dateEl.value = info.date;
+        }
         saveDraft();
         input.focus();
-        toast('文字已加入草稿，请核对内容和日志日期后提交');
+        toast('文字已加入草稿' + (info.source !== '默认今天' ? ('（已自动识别日期 ' + info.date + '）') : '，请核对内容和日志日期后提交'));
       } catch (e) { toast('导入失败，请确认文件为 TXT 文本'); }
     };
     reader.readAsArrayBuffer(file);
@@ -1838,15 +1949,33 @@ $('fileNoteImport').onchange = function (event) {
     files = files.slice(0, Math.max(0, 50 - _batchItems.length));
   }
   files.sort(function (a, b) { return String(a.name || '').localeCompare(String(b.name || ''), 'zh-CN'); });
-  var ok = [];
-  var errs = [];
   Promise.all(files.map(function (f) {
-    return readTxtFile(f).then(function (item) { ok.push(item); }, function (err) { errs.push(err.message); });
-  })).then(function () {
-    if (ok.length) {
-      _batchItems = _batchItems.concat(ok);
+    return readTxtFile(f).then(
+      function (item) { return { ok: true, item: item }; },
+      function (err) { return { ok: false, err: err.message }; }
+    );
+  })).then(function (results) {
+    var existingRaw = {};
+    _batchItems.forEach(function (it) { existingRaw[it.raw.trim()] = true; });
+    var added = [];
+    var dup = 0;
+    var errs = [];
+    results.forEach(function (r) {
+      if (!r.ok) { errs.push(r.err); return; }
+      var key = r.item.raw.trim();
+      if (existingRaw[key]) { dup++; return; }
+      existingRaw[key] = true;
+      added.push(r.item);
+    });
+    if (added.length) {
+      _batchItems = _batchItems.concat(added);
       renderBatchImport();
-      toast('已加入 ' + ok.length + ' 篇待导入' + (errs.length ? '（跳过 ' + errs.length + ' 个异常文件）' : '，核对日期后点「一键导入」'));
+      var extra = [];
+      if (dup) extra.push('去重 ' + dup + ' 篇');
+      if (errs.length) extra.push('跳过 ' + errs.length + ' 个异常文件');
+      toast('已加入 ' + added.length + ' 篇待导入' + (extra.length ? ('（' + extra.join('，') + '）') : '，核对日期后点「一键导入」'));
+    } else if (dup) {
+      toast('所选文件已在待导入列表中');
     } else if (errs.length) {
       toast(errs[0]);
     }

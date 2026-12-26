@@ -926,3 +926,58 @@ button, .btn, .tabs button, .cal-day, .mood-btn, .tl-card, summary {
 @media (prefers-reduced-motion: reduce) {
   .ask-cursor { animation: none; }
 }
+
+/* ---- 批量导入增强样式 ---- */
+.batch-date-tool {
+  margin-top: 8px;
+  gap: 6px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.batch-date-tool input[type="date"] {
+  font-size: 13px;
+  padding: 4px 6px;
+}
+.batch-date-col {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.batch-src-tag {
+  font-size: 11px;
+  color: var(--muted, #666);
+  padding-left: 2px;
+}
+.batch-import-preview {
+  cursor: pointer;
+}
+.batch-import-preview.expanded {
+  white-space: normal;
+  overflow: visible;
+  text-overflow: unset;
+  line-height: 1.5;
+  margin-top: 4px;
+  color: var(--fg, #2A3140);
+}
+.batch-ai-mode {
+  margin-top: 8px;
+  gap: 8px;
+  align-items: center;
+}
+.batch-ai-mode select {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+}
+.import-analyze-bar {
+  margin-bottom: 10px;
+  padding: 10px 14px;
+}
+@media (max-width: 480px) {
+  .batch-date-col {
+    grid-column: 1 / -1;
+    flex-direction: row;
+    align-items: center;
+    gap: 8px;
+  }
+}
