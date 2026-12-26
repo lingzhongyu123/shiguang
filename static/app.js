@@ -2337,12 +2337,14 @@ function buildAskResponseHtml(res) {
     : (cov.mode === "memory_chat" ? "结合记忆自由对话"
       : (cov.mode === "advice_only" ? "结合提问与档案"
         : (cov.mode === "moods_only" ? "仅自评心情"
-          : (cov.mode === "full" ? "完整覆盖" : "按相关性与时间抽样覆盖"))));
+          : (cov.mode === "digest_full" ? "全文+精华全覆盖"
+            : (cov.mode === "full" ? "完整覆盖" : "按相关性与时间抽样覆盖")))));
   var hasStructured = Boolean((res.advice && res.advice.length) || (res.facts && res.facts.length) || (res.interpretations && res.interpretations.length) || res.limitations);
   var modelTag = cov.model ? (" · " + esc(cov.model) + (cov.deep ? " 深度思考" : "")) : "";
+  var digestTag = cov.digestCount ? (" + " + esc(cov.digestCount) + " 篇精华") : "";
   var coverageHtml = '<div class="ask-coverage">记忆依据：' + esc(scope) +
     " · 已核对 " + esc(cov.examinedCount || 0) + " / " + esc(cov.totalInRange || 0) +
-    " 篇日志" + (cov.moodCount ? ("，并检索 " + esc(cov.moodCount) + " 条每日心情") : "") +
+    " 篇日志" + digestTag + (cov.moodCount ? ("，并检索 " + esc(cov.moodCount) + " 条每日心情") : "") +
     (cov.usedProfile ? " · 已参考个人档案" : "") +
     (cov.eventCount ? (" · " + esc(cov.eventCount) + " 条重要事件") : "") +
     "（" + esc(modeLabel) + "）" + modelTag + "</div>";

@@ -1707,6 +1707,51 @@ class EndpointFeatureTests(unittest.TestCase):
         self.assertEqual(rr.json()["retried"], 2)
         mock_mix.assert_called_once()
 
+    def test_chat_essence_digest_covers_all_entries_and_promotes_cited_digest_on_followup(self):
+        # Insert 30 entries (>24 full-text cap) so 6 go to essence digest layer with takeaway
+        eids = []
+        for i in range(1, 31):
+            d = f"2026-09-{i:02d}"
+            eid = self._insert_entry(d, f"口述 {i}", f"# 第{i}天\n九月记录内容 {i}。")
+            self.sqlite_conn.execute("UPDATE entries SET summary=?, takeaway=? WHERE id=?", (f"第{i}天摘要", f"第{i}天精华要点", eid))
+            eids.append(eid)
+        self.sqlite_conn.commit()
+
+        captured = []
+        def fake_turn1(messages, on_preview=None, deep=True):
+            captured.append(messages[0]["content"])
+            # Find one entry ID present in section 六 (essence digest layer)
+            sec6 = messages[0]["content"].split("## 六、")[1]
+            m = re.search(r"\[日志 #(\d+)\]", sec6)
+            digest_eid = int(m.group(1))
+            return f"综合全部历史来看，早年你提到过关键转折 [日志 #{digest_eid}]。"
+
+        with patch.object(llm, "chat_stream", side_effect=fake_turn1):
+            r1 = self.client.post("/api/ask/stream", json={"question": "回顾我九月全部变化", "save_thread": True})
+        self.assertEqual(r1.status_code, 200)
+        done1 = json.loads([ln for ln in r1.text.split("event: done\n")[1].splitlines() if ln.startswith("data:")][0][5:].strip())
+        self.assertEqual(done1["coverage"]["examinedCount"], 24)
+        self.assertEqual(done1["coverage"]["digestCount"], 6)
+        self.assertEqual(done1["coverage"]["mode"], "digest_full")
+        self.assertEqual(len(done1["sources"]), 1)
+        cited_digest_id = done1["sources"][0]["id"]
+        self.assertIn("精华要点", captured[0])
+
+        # Turn 2 in same thread automatically promotes cited_digest_id into full-text layer (sections 四/五)
+        captured2 = []
+        def fake_turn2(messages, on_preview=None, deep=True):
+            captured2.append(messages[0]["content"])
+            return f"展开说那篇 [日志 #{cited_digest_id}] 的细节。"
+
+        with patch.object(llm, "chat_stream", side_effect=fake_turn2):
+            r2 = self.client.post("/api/ask/stream", json={
+                "question": "展开说说刚才那篇",
+                "thread_id": done1["threadId"],
+            })
+        self.assertEqual(r2.status_code, 200)
+        before_sec6 = captured2[0].split("## 六、")[0]
+        self.assertIn(f"[日志 #{cited_digest_id}]", before_sec6)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

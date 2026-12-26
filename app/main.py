@@ -2258,6 +2258,31 @@ def _sanitize_ask_history(raw_history):
     return turns, list(dict.fromkeys(source_ids))[-16:]
 
 
+def _entry_essence(row, limit=88):
+    """为未展开全文的历史日志提取高密度一句话精华，兼顾 AI 已提炼摘要与极速导入原文。"""
+    raw_text = (row.get("polished") or row.get("raw") or "").strip()
+    first_line = raw_text.split("\n")[0].strip() if raw_text else ""
+    title = re.sub(r"^#{1,6}\s+", "", first_line).strip()[:36]
+    summary = re.sub(r"\s+", " ", (row.get("summary") or "").strip())
+    takeaway = re.sub(r"\s+", " ", (row.get("takeaway") or "").strip())
+    parts = []
+    if title:
+        parts.append(title)
+    if summary and summary != title:
+        parts.append(summary)
+    if takeaway and takeaway not in summary and takeaway != title:
+        parts.append("要点：" + takeaway)
+    if not parts:
+        body = re.sub(r"\s+", " ", raw_text)
+        parts.append(body[:limit] or "(无正文)")
+    elif len(parts) == 1 and len(parts[0]) < 24 and raw_text:
+        body = re.sub(r"\s+", " ", raw_text[len(first_line):].strip())
+        if body:
+            parts.append(body)
+    joined = "｜".join(parts)
+    return (joined[:limit - 1] + "…") if len(joined) > limit else joined
+
+
 def _prepare_ask(body: AskBody):
     question = (body.question or "").strip()
     if not question:
@@ -2286,7 +2311,7 @@ def _prepare_ask(body: AskBody):
                     history, extra_ids = _sanitize_ask_history(loaded_hist)
                     priority_ids = list(dict.fromkeys(priority_ids + extra_ids))
             cur.execute(
-                "SELECT id, date, mode, raw, polished, summary FROM entries"
+                "SELECT id, date, mode, raw, polished, summary, takeaway FROM entries"
                 " WHERE COALESCE(mode, '') NOT IN ('/周总结', '/月总结', '/查看画像')"
                 " AND (%s = '' OR date >= %s) AND (%s = '' OR date <= %s)"
                 " ORDER BY date DESC, id DESC",
@@ -2298,7 +2323,7 @@ def _prepare_ask(body: AskBody):
                 missing_ids = [sid for sid in priority_ids if sid not in existing_ids]
                 if missing_ids:
                     cur.execute(
-                        "SELECT id, date, mode, raw, polished, summary FROM entries WHERE id = ANY(%s)",
+                        "SELECT id, date, mode, raw, polished, summary, takeaway FROM entries WHERE id = ANY(%s)",
                         (missing_ids,),
                     )
                     rows.extend(cur.fetchall())
@@ -2368,15 +2393,18 @@ def _prepare_ask(body: AskBody):
         examined_ids = {e["id"] for e in examined}
         unselected_summaries = []
         if total_in_range > len(examined):
-            for r in rows:
+            for r in sorted(rows, key=lambda x: (x["date"] or "", int(x["id"]))):
                 rid = int(r["id"])
                 if rid in examined_ids:
                     continue
-                first_line = ((r["polished"] or r["raw"] or r["summary"] or "").strip().split("\n")[0])[:40]
-                sum_txt = re.sub(r"\s+", " ", (r["summary"] or "").strip())[:90]
-                unselected_summaries.append({"id": rid, "date": r["date"] or "", "title": first_line, "summary": sum_txt or first_line})
+                first_line = re.sub(r"^#{1,6}\s+", "", ((r["polished"] or r["raw"] or r["summary"] or "").strip().split("\n")[0])).strip()[:40]
+                essence = _entry_essence(dict(r), limit=88)
+                unselected_summaries.append({"id": rid, "date": r["date"] or "", "title": first_line or "(无标题)", "summary": essence})
 
     allowed_entries = {e["id"]: {"id": e["id"], "date": e["date"], "title": e["title"]} for e in examined}
+    chat_allowed_entries = dict(allowed_entries)
+    for u in unselected_summaries[:500]:
+        chat_allowed_entries[u["id"]] = {"id": u["id"], "date": u["date"], "title": u["title"]}
     kws = _ask_keywords(retrieval_query)
     recent_ids = {int(r["id"]) for r in rows[:5]}
     recent_entries = [e for e in examined if e["id"] in recent_ids]
@@ -2400,6 +2428,8 @@ def _prepare_ask(body: AskBody):
         "prompt": prompt,
         "chat_messages": chat_messages,
         "allowed_entries": allowed_entries,
+        "chat_allowed_entries": chat_allowed_entries,
+        "digest_count": min(len(unselected_summaries), 500),
         "mood_by_date": mood_by_date,
         "examined": examined,
         "total_in_range": total_in_range,
@@ -2412,25 +2442,29 @@ def _prepare_ask(body: AskBody):
 
 def _finalize_ask(body: AskBody, ctx: dict, reply: str, natural_chat: bool = False):
     if natural_chat:
-        result = parser.parse_chat_reply(reply, ctx["allowed_entries"], allowed_moods=ctx["mood_by_date"])
+        result = parser.parse_chat_reply(reply, ctx["chat_allowed_entries"], allowed_moods=ctx["mood_by_date"])
     else:
         result = parser.parse_ask_result(reply, ctx["allowed_entries"], allowed_moods=ctx["mood_by_date"])
     total_in_range = ctx["total_in_range"]
     mood_rows = ctx["mood_rows"]
     examined = ctx["examined"]
     events_rows = ctx["events_rows"]
+    digest_count = ctx.get("digest_count", 0)
     if total_in_range == 0 and not mood_rows:
         cov_mode = "advice_only" if ctx["is_advice"] else "memory_chat"
     elif total_in_range == 0:
         cov_mode = "moods_only"
     elif len(examined) == total_in_range:
         cov_mode = "full"
+    elif natural_chat and len(examined) + digest_count >= total_in_range:
+        cov_mode = "digest_full"
     else:
         cov_mode = "sampled"
     result["coverage"] = {
         "start": ctx["start"],
         "end": ctx["end"],
         "examinedCount": len(examined),
+        "digestCount": digest_count if natural_chat else 0,
         "totalInRange": total_in_range,
         "moodCount": len(mood_rows),
         "eventCount": len(events_rows),
