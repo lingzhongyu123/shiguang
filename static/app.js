@@ -477,10 +477,12 @@ function switchPane(name) {
     if (active) button.setAttribute("aria-current", "page");
     else button.removeAttribute("aria-current");
   });
-  ["record", "log", "mem", "profile"].forEach(function (id) {
-    $("pane-" + id).hidden = id !== name;
+  ["record", "log", "chat", "mem", "profile"].forEach(function (id) {
+    var pane = $("pane-" + id);
+    if (pane) pane.hidden = id !== name;
   });
   window.scrollTo(0, 0);
+  if (name === "chat") scrollChatToBottom();
   // 重触发切入动画(切 tab 时轻滑入,不是硬切)
   var p = $("pane-" + name);
   p.style.animation = "none";
@@ -1735,10 +1737,15 @@ function guessNoteDateInfo(fileName, text, lastModified) {
       var d2 = validYmd(m[1], m[2], m[3]);
       if (d2) return { date: d2, source: label };
     }
-    m = s.match(/(?:^|[^\d])(\d{1,2})月(\d{1,2})日?/);
+    m = s.match(/(?:^|[^\d])(\d{1,2})月(\d{1,2})[日号]?/);
     if (m) {
       var d3 = validYmd(nowY, m[1], m[2]);
       if (d3) return { date: d3 > today ? (validYmd(nowY - 1, m[1], m[2]) || today) : d3, source: label };
+    }
+    m = s.match(/^\s*(\d{1,2})[.\-/](\d{1,2})(?:[^\d:]|$)/);
+    if (m) {
+      var d4 = validYmd(nowY, m[1], m[2]);
+      if (d4) return { date: d4 > today ? (validYmd(nowY - 1, m[1], m[2]) || today) : d4, source: label };
     }
   }
   var head = String(text || '').slice(0, 40);
@@ -1762,6 +1769,39 @@ function shiftDay(dateStr, delta) {
   return d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) + '-' + ('0' + d.getDate()).slice(-2);
 }
 
+function extractNoteTimeKey(fileName, text) {
+  var sources = [String(fileName || ''), String(text || '').slice(0, 160)];
+  for (var i = 0; i < sources.length; i++) {
+    var m = sources[i].match(/(?:^|[^\d])([01]?\d|2[0-3])[:：]([0-5]\d)(?:[^\d]|$)/);
+    if (m) return ('0' + m[1]).slice(-2) + ':' + m[2];
+  }
+  return '';
+}
+
+function compareNaturalName(a, b) {
+  return String(a || '').localeCompare(String(b || ''), 'zh-CN', { numeric: true });
+}
+
+function sortBatchItems(mode) {
+  var sortMode = mode || ($('batchSortMode') && $('batchSortMode').value) || 'date-asc';
+  _batchItems.sort(function (a, b) {
+    if (sortMode === 'name-asc') {
+      return compareNaturalName(a.name, b.name);
+    }
+    var da = a.date || '9999-99-99';
+    var db = b.date || '9999-99-99';
+    var dir = sortMode === 'date-desc' ? -1 : 1;
+    if (da !== db) return (da < db ? -1 : 1) * dir;
+    var ta = a.timeKey || '';
+    var tb = b.timeKey || '';
+    if (ta && tb && ta !== tb) return (ta < tb ? -1 : 1) * dir;
+    var ma = typeof a.lastModified === 'number' ? a.lastModified : 0;
+    var mb = typeof b.lastModified === 'number' ? b.lastModified : 0;
+    if (ma && mb && ma !== mb) return (ma - mb) * dir;
+    return compareNaturalName(a.name, b.name);
+  });
+}
+
 var _batchItems = [];
 var _batchBusy = false;
 
@@ -1777,7 +1817,15 @@ function readTxtFile(file) {
         if (!text.trim()) { reject(new Error(file.name + ' 没有文字')); return; }
         if (text.indexOf('\u0000') !== -1) { reject(new Error(file.name + ' 编码无法识别')); return; }
         var info = guessNoteDateInfo(file.name, text, file.lastModified);
-        resolve({ name: file.name, raw: text, date: info.date, dateSource: info.source, expanded: false });
+        resolve({
+          name: file.name,
+          raw: text,
+          date: info.date,
+          dateSource: info.source,
+          timeKey: extractNoteTimeKey(file.name, text),
+          lastModified: typeof file.lastModified === 'number' ? file.lastModified : 0,
+          expanded: false
+        });
       } catch (e) {
         reject(new Error(file.name + ' 编码解析失败'));
       }
@@ -1858,6 +1906,13 @@ document.querySelectorAll('input[name="batchMode"]').forEach(function (radio) {
     if (row) row.hidden = (radio.value !== 'queue' || !radio.checked);
   });
 });
+
+if ($('batchSortMode')) {
+  $('batchSortMode').addEventListener('change', function () {
+    sortBatchItems($('batchSortMode').value);
+    renderBatchImport();
+  });
+}
 
 if ($('btnBatchSeqFill')) {
   $('btnBatchSeqFill').onclick = function () {
@@ -1969,6 +2024,7 @@ $('fileNoteImport').onchange = function (event) {
     });
     if (added.length) {
       _batchItems = _batchItems.concat(added);
+      sortBatchItems();
       renderBatchImport();
       var extra = [];
       if (dup) extra.push('去重 ' + dup + ' 篇');
@@ -2343,11 +2399,25 @@ function buildAskResponseHtml(res) {
   return h;
 }
 
+function scrollChatToBottom() {
+  var sc = $("chatMessages");
+  if (sc && typeof sc.scrollHeight === "number") {
+    sc.scrollTop = sc.scrollHeight;
+  }
+}
+
+function syncAskWelcome() {
+  var welcome = $("askWelcome");
+  var box = $("askResult");
+  if (welcome && box) welcome.hidden = !box.hidden;
+}
+
 function renderAskResult(res) {
   var box = $("askResult");
   box.hidden = false;
+  syncAskWelcome();
   var h = "";
-  if (_askTurns.length > 1) {
+  if (_askTurns.length > 0) {
     h += '<div class="ask-chat-thread">';
     for (var i = 0; i < _askTurns.length - 1; i++) {
       var t = _askTurns[i];
@@ -2367,6 +2437,7 @@ function renderAskResult(res) {
 
   box.innerHTML = h;
   bindSourceLinks(box);
+  scrollChatToBottom();
   var fuBtn = $("btnAskFollowup");
   if (fuBtn) {
     fuBtn.onclick = function () {
@@ -2398,6 +2469,7 @@ function renderAskResult(res) {
     b.onclick = function () {
       var d = b.dataset.moodDate;
       state.selectedDate = d;
+      switchPane("log");
       loadCalendar(d.slice(0, 7));
       renderLog();
       var cal = $("calendarCard");
@@ -2439,6 +2511,7 @@ function loadChatThreads() {
 function resetAskChat() {
   var box = $("askResult");
   if (box) { box.hidden = true; box.innerHTML = ""; }
+  syncAskWelcome();
   _lastAsk = null;
   _askTurns = [];
   _activeThreadId = null;
@@ -2627,6 +2700,7 @@ function renderAskStreaming(question, previewText) {
   var box = $("askResult");
   if (!box) return;
   box.hidden = false;
+  syncAskWelcome();
   var h = '<div class="ask-chat-thread">';
   for (var i = 0; i < _askTurns.length; i++) {
     var t = _askTurns[i];
@@ -2640,12 +2714,14 @@ function renderAskStreaming(question, previewText) {
       : '<span class="hint">正在结合你的记忆思考…</span>') +
     "</div></div>";
   box.innerHTML = h;
+  scrollChatToBottom();
 }
 
 function updateAskStreamBubble(previewText) {
   var el = $("askStreamBubble");
   if (!el) return;
   el.innerHTML = esc(previewText).replace(/\n/g, "<br>") + '<span class="ask-cursor" aria-hidden="true"></span>';
+  scrollChatToBottom();
 }
 
 function streamAsk(reqBody, signal, onPreview) {
@@ -2772,7 +2848,7 @@ $("btnAsk").onclick = function () {
     $("askStatus").textContent = "";
     $("askQuestion").value = q;
     if (_askTurns.length) renderAskResult(_askTurns[_askTurns.length - 1].result);
-    else { $("askResult").hidden = true; $("askResult").innerHTML = ""; }
+    else { $("askResult").hidden = true; $("askResult").innerHTML = ""; syncAskWelcome(); }
     if (e && e.name === "AbortError") {
       toast("已取消本次发送");
       return;

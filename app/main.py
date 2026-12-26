@@ -394,6 +394,8 @@ def batch_import(body: BatchImportBody, tasks: BackgroundTasks):
         cleaned.append((d, raw))
     if not cleaned:
         raise HTTPException(status_code=400, detail="没有可导入的文字内容")
+    # 后端按日期升序（保留同日传入顺序）入库/排队，保证时间轴同日次序和 AI 记忆连贯性
+    cleaned = [pair for _, pair in sorted(enumerate(cleaned), key=lambda x: (x[1][0], x[0]))]
 
     created_entries = []
     job_specs = []

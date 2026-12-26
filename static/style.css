@@ -934,7 +934,8 @@ button, .btn, .tabs button, .cal-day, .mood-btn, .tl-card, summary {
   align-items: center;
   flex-wrap: wrap;
 }
-.batch-date-tool input[type="date"] {
+.batch-date-tool input[type="date"],
+.batch-date-tool select {
   font-size: 13px;
   padding: 4px 6px;
 }
@@ -979,5 +980,106 @@ button, .btn, .tabs button, .cal-day, .mood-btn, .tl-card, summary {
     flex-direction: row;
     align-items: center;
     gap: 8px;
+  }
+}
+
+/* ---- 独立 AI 对话界面 ---- */
+.pane-chat {
+  padding-bottom: 0;
+}
+.chat-shell {
+  display: flex;
+  flex-direction: column;
+  height: calc(100dvh - 156px);
+  min-height: 440px;
+  max-height: 780px;
+  padding: 0;
+  overflow: hidden;
+}
+.with-scenery .chat-shell {
+  background: var(--scenery-reader, rgba(255, 255, 255, 0.92));
+  backdrop-filter: blur(12px);
+}
+.chat-topbar {
+  flex: 0 0 auto;
+  padding: 10px 12px 8px;
+  border-bottom: 1px solid var(--line, #E2DED4);
+}
+.chat-topbar .ask-thread-bar {
+  margin: 0;
+}
+.chat-scope-details {
+  margin-top: 6px;
+}
+.chat-scope-toggle {
+  font-size: 12px;
+  color: var(--muted, #6E685F);
+  cursor: pointer;
+  user-select: none;
+}
+.chat-scope-panel {
+  margin-top: 6px;
+}
+.chat-messages {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  padding: 12px 14px;
+  overscroll-behavior-y: contain;
+}
+.chat-welcome {
+  padding: 18px 4px 8px;
+}
+.chat-welcome-title {
+  font-family: var(--font-display);
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--accent, #3A5A80);
+}
+.chat-welcome .ask-chips {
+  gap: 6px;
+}
+.chat-dock {
+  flex: 0 0 auto;
+  padding: 8px 12px 10px;
+  border-top: 1px solid var(--line, #E2DED4);
+  background: rgba(255, 255, 255, 0.72);
+}
+.chat-dock-status {
+  font-size: 12px;
+  color: var(--muted, #6E685F);
+  min-height: 0;
+  margin-bottom: 4px;
+}
+.chat-dock-status:empty {
+  display: none;
+}
+.chat-input-row {
+  display: flex;
+  gap: 8px;
+  align-items: flex-end;
+}
+.chat-input-row textarea {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  resize: none;
+  min-height: 44px;
+  max-height: 120px;
+  padding: 9px 10px;
+}
+.chat-send-col {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+.chat-send-col .btn {
+  min-height: 42px;
+  padding: 0 14px;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not(.light) .chat-dock {
+    background: rgba(25, 29, 36, 0.75);
   }
 }

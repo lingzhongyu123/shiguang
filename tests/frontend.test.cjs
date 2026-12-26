@@ -742,3 +742,63 @@ test('batch import uses lastModified fallback, dedups, fills descending dates, s
   ]);
   assert.match(e('unfinishedBox').innerHTML,/id="btnRetryAllJobs"/);
 });
+
+test('batch import sorts by date extracted from filename or content, breaks ties by time, and switches sort mode',async ()=>{
+  const {context:c,element:e}=harness({
+    FileReader:class {
+      readAsArrayBuffer(f){
+        this.result=new TextEncoder().encode(f._content).buffer;
+        this.onload();
+      }
+    }
+  });
+  // Filename has no date for z.txt, date is inside content (12-18); a.txt has date 12-24 in filename;
+  // two files share 12-20 with different times inside text (21:15 vs 08:30)
+  c.$('fileNoteImport').onchange({target:{files:[
+    {name:'a_2026-12-24.txt',size:20,_content:'最新的一篇'},
+    {name:'m_night.txt',size:20,_content:'2026年12月20日 现在是北京时间的21:15，晚上复盘'},
+    {name:'z_old.txt',size:20,_content:'2026-12-18 最早的一篇在正文里'},
+    {name:'b_morning.txt',size:20,_content:'2026-12-20 现在是北京时间的8:30，早上记录'}
+  ],value:'x'}});
+  await new Promise(r=>setImmediate(r));
+  const ascHtml=e('batchImportList').innerHTML;
+  // Default date-asc: z_old (12-18) < b_morning (12-20 08:30) < m_night (12-20 21:15) < a_2026-12-24 (12-24)
+  assert.ok(ascHtml.indexOf('z_old.txt') < ascHtml.indexOf('b_morning.txt'));
+  assert.ok(ascHtml.indexOf('b_morning.txt') < ascHtml.indexOf('m_night.txt'));
+  assert.ok(ascHtml.indexOf('m_night.txt') < ascHtml.indexOf('a_2026-12-24.txt'));
+
+  // Switch to date-desc reverses order
+  c.sortBatchItems('date-desc');
+  c.renderBatchImport();
+  const descHtml=e('batchImportList').innerHTML;
+  assert.ok(descHtml.indexOf('a_2026-12-24.txt') < descHtml.indexOf('m_night.txt'));
+  assert.ok(descHtml.indexOf('m_night.txt') < descHtml.indexOf('b_morning.txt'));
+  assert.ok(descHtml.indexOf('b_morning.txt') < descHtml.indexOf('z_old.txt'));
+
+  // Switch to name-asc sorts by natural filename
+  c.sortBatchItems('name-asc');
+  c.renderBatchImport();
+  const nameHtml=e('batchImportList').innerHTML;
+  assert.ok(nameHtml.indexOf('a_2026-12-24.txt') < nameHtml.indexOf('b_morning.txt'));
+  assert.ok(nameHtml.indexOf('b_morning.txt') < nameHtml.indexOf('m_night.txt'));
+  assert.ok(nameHtml.indexOf('m_night.txt') < nameHtml.indexOf('z_old.txt'));
+});
+
+test('dedicated chat pane is separated from log pane, switches via nav tab, and toggles welcome state',()=>{
+  const html=fs.readFileSync('static/index.html','utf8');
+  assert.match(html,/id="pane-chat"/);
+  assert.match(html,/data-pane="chat">对话<\/button>/);
+  const logPart=html.split('id="pane-chat"')[0];
+  assert.doesNotMatch(logPart,/id="askQuestion"/);
+
+  const {context:c,element:e}=harness();
+  c.switchPane('chat');
+  assert.equal(e('pane-chat').hidden,false);
+  assert.equal(e('pane-log').hidden,true);
+  assert.equal(e('pane-record').hidden,true);
+
+  c.renderAskResult({answered:true,answer:'你好',facts:[],interpretations:[],advice:[],sources:[],moodSources:[],coverage:{mode:'memory_chat'}});
+  assert.equal(e('askWelcome').hidden,true);
+  c.resetAskChat();
+  assert.equal(e('askWelcome').hidden,false);
+});
