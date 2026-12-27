@@ -55,6 +55,17 @@ def to_markdown(data):
                 a.get("startDate", ""), a.get("endDate", ""), int(a.get("days") or 0), note_part
             ))
     L += (abst_lines or ["(无)"])
+    if data.get("quickNotes"):
+        L += ["", "## 随手记", ""]
+        for qn in data["quickNotes"]:
+            when = qn.get("createdAt") or qn.get("date") or ""
+            L.append("- [%s] %s" % (when, (qn.get("content") or "").replace("\n", " ")))
+    if data.get("highlights"):
+        L += ["", "## 我的摘录", ""]
+        for hl in data["highlights"]:
+            src = hl.get("entryDate") or "未注明日期"
+            note_s = ("（批注：" + hl["note"] + "）") if hl.get("note") else ""
+            L.append("- [%s] “%s”%s" % (src, (hl.get("quote") or "").replace("\n", " "), note_s))
     L += ["", "## 日志全文", ""]
     for e in rows:
         L.append("### " + e["date"] + (" " + e["mode"] if e["mode"] else ""))
@@ -93,6 +104,10 @@ def to_json(data):
         "events": data.get("events", []),
         "moods": data.get("moods", []),
         "abstinence": data.get("abstinence", []),
+        "quickNotes": data.get("quickNotes", []),
+        "highlights": data.get("highlights", []),
+        "futureLetters": data.get("futureLetters", []),
+        "chapters": data.get("chapters", []),
         "entries": data["rows"],
         "unfinishedJobs": data.get("unfinishedJobs", []),
     }, ensure_ascii=False, indent=2)

@@ -1,0 +1,248 @@
+/* 第四阶段：个性化外观设置、明暗手动覆盖、纯色纸感背景、收藏风景、隐私遮罩、下拉刷新与卡片长按菜单。 */
+
+/* ---- 用户手动覆盖浅色 / 深色主题 ---- */
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #F6F4EF;
+  --surface: #FFFFFF;
+  --fg: #1F262A;
+  --muted: #667078;
+  --line: #E4E1DA;
+  --accent: #275866;
+  --accent-soft: #E5EFF1;
+  --glass-bg: rgba(255, 255, 255, .74);
+  --glass-strong: rgba(255, 255, 255, .90);
+  --glass-edge: rgba(255, 255, 255, .64);
+  --scenery-reader: rgba(252, 251, 248, .92);
+  --scenery-tl-card: rgba(255, 255, 255, .80);
+  --scenery-muted: #56636C;
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #11181D;
+  --surface: #1A242B;
+  --fg: #E9EFF2;
+  --muted: #98AAB4;
+  --line: rgba(210, 228, 238, .13);
+  --accent: #7CC2D0;
+  --accent-soft: rgba(124, 194, 208, .16);
+  --glass-bg: rgba(22, 32, 39, .76);
+  --glass-strong: rgba(24, 35, 43, .90);
+  --glass-edge: rgba(225, 240, 248, .15);
+  --scenery-reader: rgba(18, 27, 33, .93);
+  --scenery-tl-card: rgba(24, 35, 43, .82);
+  --scenery-muted: #9FB2BC;
+}
+
+/* ---- 全局字体、透明度与背景模糊变量 ---- */
+:root[data-app-font="serif"] { --font-display: "Songti SC", "Noto Serif SC", "STSong", Georgia, serif; }
+:root[data-app-font="sans"] { --font-display: "HarmonyOS Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif; }
+:root[data-app-font="system"] { --font-display: system-ui, -apple-system, sans-serif; }
+
+:root[data-motion="off"] *,
+:root[data-motion="off"] *::before,
+:root[data-motion="off"] *::after {
+  animation-duration: 0.001ms !important;
+  transition-duration: 0.001ms !important;
+}
+:root[data-motion="light"] .scenery-layer,
+:root[data-motion="off"] .scenery-layer {
+  animation: none !important;
+}
+
+#sceneryParallax {
+  filter: blur(var(--user-bg-blur, 0px));
+  transition: filter .24s ease;
+}
+
+/* 卡片自定义透明度（同步覆盖主要半透明表面） */
+.card, .tl-card, .tl-outline-card {
+  --card-op: var(--user-card-alpha, 0.84);
+}
+#app.with-scenery .card:not(.revisit):not(.due-letter-banner) {
+  background: color-mix(in srgb, var(--surface) calc(var(--user-card-alpha, 0.84) * 100%), transparent);
+}
+
+/* 纯色背景模式 */
+body.bg-solid #sceneryStage {
+  background: var(--solid-bg, #F6F3EC);
+}
+body.bg-solid .scenery-parallax,
+body.bg-solid .scenery-ambient,
+body.bg-solid .scenery-scrim {
+  opacity: 0 !important;
+}
+
+/* 收藏当前风景按钮高亮 */
+#btnFavScenery.is-fav {
+  color: #e05a6d;
+}
+
+/* ---- 外观与阅读设置弹窗样式 ---- */
+.ap-sec {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.ap-sec:first-of-type { margin-top: 8px; border-top: 0; padding-top: 4px; }
+.ap-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--fg);
+  margin-bottom: 8px;
+}
+.ap-seg {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.ap-seg button {
+  flex: 1 1 auto;
+  min-width: 64px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--fg);
+  border-radius: 10px;
+  padding: 7px 10px;
+  font-size: 13px;
+  cursor: pointer;
+}
+.ap-seg button[aria-pressed="true"] {
+  background: var(--accent);
+  color: #fff;
+  border-color: var(--accent);
+  font-weight: 600;
+}
+.ap-swatches {
+  display: flex;
+  gap: 10px;
+  margin-top: 9px;
+}
+.ap-swatches[hidden] { display: none; }
+.ap-swatch {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: 2px solid var(--line);
+  cursor: pointer;
+}
+.ap-swatch[aria-pressed="true"] {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+.ap-slider {
+  width: 100%;
+  accent-color: var(--accent);
+}
+.ap-switch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 0;
+  font-size: 14px;
+}
+.ap-switch-row input[type="checkbox"] {
+  width: 20px;
+  height: 20px;
+  accent-color: var(--accent);
+}
+.ap-fav-strip {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  padding-bottom: 4px;
+  scrollbar-width: none;
+}
+.ap-fav-strip::-webkit-scrollbar { display: none; }
+.ap-fav-card {
+  flex: 0 0 92px;
+  border: 2px solid transparent;
+  border-radius: 11px;
+  overflow: hidden;
+  padding: 0;
+  background: var(--surface);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+}
+.ap-fav-card.is-active { border-color: var(--accent); }
+.ap-fav-card img { width: 100%; height: 56px; object-fit: cover; display: block; }
+.ap-fav-card span { font-size: 11px; padding: 4px; color: var(--fg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: center; }
+
+/* ---- 后台隐私保护遮罩 ---- */
+.privacy-curtain {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  background: rgba(18, 30, 38, .86);
+  backdrop-filter: blur(28px);
+  color: #fff;
+  cursor: pointer;
+}
+.privacy-curtain[hidden] { display: none; }
+.privacy-curtain strong { font-family: var(--font-display); font-size: 22px; letter-spacing: .16em; }
+.privacy-curtain span { font-size: 13px; opacity: .8; }
+
+/* ---- 下拉刷新悬浮胶囊 ---- */
+.ptr-pill {
+  position: fixed;
+  top: calc(10px + var(--safe-top, 0px));
+  left: 50%;
+  transform: translate(-50%, -60px);
+  z-index: 120;
+  padding: 6px 14px;
+  border-radius: 999px;
+  background: var(--glass-strong);
+  color: var(--accent);
+  border: 1px solid var(--glass-edge);
+  box-shadow: var(--shadow);
+  font-size: 12.5px;
+  font-weight: 600;
+  pointer-events: none;
+  transition: transform .16s ease, opacity .16s ease;
+  opacity: 0;
+}
+.ptr-pill.is-visible { opacity: 1; }
+
+/* ---- 长按卡片快捷菜单 ---- */
+.card-action-sheet {
+  position: fixed;
+  inset: auto 0 0;
+  z-index: 260;
+  margin: 0 auto;
+  width: min(100%, 480px);
+  background: var(--bg);
+  color: var(--fg);
+  border-radius: 22px 22px 0 0;
+  padding: 14px 16px calc(18px + var(--safe-bottom));
+  box-shadow: 0 -10px 40px rgba(8, 20, 30, .28);
+  border-top: 1px solid var(--line);
+}
+.card-action-sheet[hidden] { display: none; }
+.card-action-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin-top: 10px;
+}
+.card-action-list button {
+  width: 100%;
+  text-align: left;
+  padding: 11px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--fg);
+  font-size: 14.5px;
+  cursor: pointer;
+}
+.card-action-list button.is-danger { color: var(--danger, #c43c3c); }

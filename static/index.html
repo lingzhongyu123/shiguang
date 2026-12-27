@@ -12,11 +12,31 @@
 <link rel="apple-touch-icon" href="/icon192.png">
 <link rel="icon" type="image/png" href="/icon192.png">
 <link rel="stylesheet" href="/style.css?v=39">
-<link rel="stylesheet" href="/reflections.css?v=1">
+<link rel="stylesheet" href="/reflections.css?v=3">
 <link rel="stylesheet" href="/profile-history.css?v=1">
-<link rel="stylesheet" href="/shell.css?v=1">
+<link rel="stylesheet" href="/shell.css?v=3">
+<link rel="stylesheet" href="/reader.css?v=1">
+<link rel="stylesheet" href="/jots.css?v=1">
+<link rel="stylesheet" href="/explore.css?v=2">
+<link rel="stylesheet" href="/growth.css?v=1">
+<link rel="stylesheet" href="/offline.css?v=1">
+<link rel="stylesheet" href="/appearance.css?v=1">
 </head>
 <body data-pane="record">
+<div id="sceneryStage" aria-hidden="true">
+  <div id="sceneryParallax" class="scenery-parallax">
+    <div class="scenery-layer"></div>
+    <div class="scenery-layer"></div>
+  </div>
+  <canvas id="sceneryAmbient" class="scenery-ambient"></canvas>
+  <div class="scenery-scrim"></div>
+</div>
+<div id="pureSceneryHint" class="pure-scenery-hint" hidden></div>
+<div id="ptrPill" class="ptr-pill" role="status" aria-live="polite">下拉刷新</div>
+<div id="privacyCurtain" class="privacy-curtain" hidden>
+  <strong>拾光</strong>
+  <span>已隐藏隐私内容 · 轻点返回日记</span>
+</div>
 <div class="launch" id="launch" role="status"><img src="/icon192.png" width="64" height="64" alt="">拾光</div>
 
 <!-- 登录 -->
@@ -35,62 +55,103 @@
   <div class="app-tools">
     <button type="button" id="btnCalendarPanel" aria-controls="calendarCard" aria-expanded="false" aria-label="心情日历" title="心情日历"></button>
     <button type="button" id="btnSearchPanel" aria-controls="searchCard" aria-expanded="false" aria-label="搜索日志" title="搜索日志"></button>
+    <button type="button" id="btnFavScenery" aria-pressed="false" aria-label="收藏当前风景" title="收藏当前风景"></button>
     <button type="button" id="btnScenery" aria-label="换张风景" title="换张风景"></button>
     <button type="button" id="btnSettings" aria-haspopup="dialog" aria-label="更多选项" title="更多选项"></button>
   </div>
 </header>
+<div class="offline-banner" id="offlineBanner" role="status" hidden>
+  <span>离线模式 · 正在浏览本机缓存，新写日记联网后自动同步</span>
+  <button type="button" id="btnOfflineReconnect">重连同步</button>
+</div>
 
 <!-- 记录 -->
 <section id="pane-record" class="pane">
+  <div class="scenery-spacer" id="scenerySpacer" title="轻点隐藏界面欣赏风景" aria-hidden="true"></div>
+  <div class="card due-letter-banner" id="dueLetterBanner" hidden>
+    <span id="dueLetterText"></span>
+    <button type="button" class="btn small" id="btnOpenDueLetter">拆开看看</button>
+  </div>
+  <div class="card offline-outbox-card" id="offlineOutboxRecord" hidden></div>
   <div class="card revisit" id="revisitCard" hidden>
-    <div class="row"><div><h2 id="revisitTitle">那年今日</h2><p class="hint" id="revisitDate"></p></div><button type="button" class="btn ghost small" id="btnRevisitNext">换一条</button></div>
-    <p id="revisitExcerpt" aria-live="polite"></p>
-    <div class="row">
-      <button type="button" class="btn ghost small source-link" id="btnRevisitOpen" data-source="">查看原日志</button>
-      <button type="button" class="btn small ghost" id="btnRevisitLater">后来呢</button>
+    <div class="row" style="align-items:center">
+      <div class="revisit-seg" role="group" aria-label="回忆维度">
+        <button type="button" id="btnRevisitTabAnn" aria-pressed="true">那年今日</button>
+        <button type="button" id="btnRevisitTabPar" aria-pressed="false">平行时间</button>
+      </div>
+      <button type="button" class="btn ghost small" id="btnRevisitNext" aria-label="换一条回忆" title="换一条回忆"></button>
     </div>
+    <div id="revisitBodyWrap">
+      <div style="margin-top:6px"><h2 id="revisitTitle" class="sr-only">那年今日</h2><p class="hint revisit-meta"><span id="revisitDate"></span><span id="revisitAgo" class="revisit-ago"></span></p></div>
+      <p id="revisitExcerpt" aria-live="polite"></p>
+      <div class="row revisit-foot">
+        <button type="button" class="btn ghost small source-link" id="btnRevisitOpen" data-source="">阅读当天日记</button>
+        <button type="button" class="btn small ghost" id="btnRevisitLater">后来呢</button>
+      </div>
+    </div>
+    <div id="parallelBody" hidden></div>
   </div>
   <div class="card composer">
-    <div class="row" style="justify-content:space-between;align-items:center">
-      <h2><label for="inRaw">记一笔</label></h2>
-      <div class="writer-tools">
-        <button type="button" class="btn ghost small" id="btnVoice"><span>语音输入</span></button>
-        <button type="button" id="btnWriteFocus" aria-label="全屏写作" title="全屏写作" aria-pressed="false"></button>
+    <div class="writer-entry" id="writerEntry">
+      <button type="button" class="writer-entry-prompt" id="btnWriteOpen">
+        <span class="writer-prompt-title" id="writerPromptTitle">今天，想记住什么？</span>
+        <span class="writer-prompt-preview" id="writerPromptPreview" hidden></span>
+      </button>
+      <div class="writer-entry-actions cols-4">
+        <button type="button" class="writer-entry-btn" id="btnQuickVoice"><span>语音</span></button>
+        <button type="button" class="writer-entry-btn" id="btnQuickJot"><span>随手记</span></button>
+        <button type="button" class="writer-entry-btn" id="btnNoteImport" title="导入 TXT 或 Markdown 文件，可多选"><span>导入</span></button>
+        <button type="button" class="writer-entry-btn is-primary" id="btnWriteFocus" aria-label="全屏写作" title="全屏写作" aria-pressed="false"><span>写</span></button>
       </div>
     </div>
-    <p class="hint" id="voiceStatus" hidden aria-live="polite"></p>
-    <textarea id="inRaw" rows="4" inputmode="text" placeholder="今天，想记住什么？"></textarea>
-    <div class="writer-footer">
-      <span id="draftStatus"></span>
-      <button class="btn small" type="button" id="btnWriteDone">完成编辑</button>
-    </div>
-    <div class="composer-options">
-      <div>
-        <label class="fld" for="inMode">处理模式</label>
-    <select id="inMode">
-      <option value="">日常记录与复盘</option>
-      <option value="/只润色">/只润色 · 仅整理正文</option>
-      <option value="/快速">/快速 · 整理 + 总结 + 一条建议</option>
-      <option value="/深度复盘">/深度复盘 · 详细分析</option>
-      <option value="/更新记忆">/更新记忆 · 集中筛选记忆</option>
-      <option value="/整理计划">/整理计划 · 提取目标与行动项</option>
-      <option value="/周总结">/周总结 · 汇总近期日志</option>
-      <option value="/月总结">/月总结 · 阶段变化评估</option>
-      <option value="/查看画像">/查看画像 · 输出当前画像</option>
-    </select>
+    <div class="writer-sheet">
+      <div class="writer-topbar">
+        <button type="button" class="writer-back" id="btnWriteDone" aria-label="返回首页">‹ 返回</button>
+        <label class="writer-date-pill" id="btnWriteDate" for="inDate">
+          <span id="writerDateLabel">今天</span>
+          <input type="date" id="inDate" aria-label="日志日期">
+        </label>
+        <button type="button" class="btn small writer-submit" id="btnWriteSubmit">完成</button>
       </div>
-      <div>
-        <label class="fld" for="inDate">日志日期</label>
-        <input type="date" id="inDate">
+      <div class="writer-jots-bar" id="writerJotsBar" hidden>
+        <span id="writerJotsText"></span>
+        <button type="button" class="btn small" id="btnWriterMergeJots">一键并入</button>
       </div>
+      <p class="hint" id="voiceStatus" hidden aria-live="polite"></p>
+      <div class="paste-assist" id="pasteAssistBar" hidden>
+        <span id="pasteAssistText"></span>
+        <button type="button" class="btn small" id="btnPasteApplyTitle">设为标题</button>
+        <button type="button" class="btn ghost small" id="btnPasteDismiss">原样保留</button>
+      </div>
+      <textarea id="inRaw" rows="4" inputmode="text" placeholder="今天，想记住什么？"></textarea>
+      <div class="writer-meta">
+        <p class="hint" id="modeHint" hidden></p>
+        <span id="draftStatus"></span>
+      </div>
+      <div class="writer-toolbar" role="toolbar" aria-label="写作快捷工具">
+        <button type="button" class="writer-tool-btn" id="btnVoice" aria-label="语音输入" title="语音输入"><span class="sr-only">语音输入</span></button>
+        <button type="button" class="writer-tool-btn" id="btnWriterImport" aria-label="导入文字" title="导入文字"></button>
+        <button type="button" class="writer-tool-btn" id="btnWriteUndo" aria-label="撤销" title="撤销" disabled></button>
+        <button type="button" class="writer-tool-btn" id="btnWriteRedo" aria-label="重做" title="重做" disabled></button>
+        <label class="writer-mode-pill" for="inMode">
+          <span id="writerModeLabel">日常复盘</span>
+          <select id="inMode" aria-label="处理模式">
+            <option value="">日常记录与复盘</option>
+            <option value="/只润色">/只润色 · 仅整理正文</option>
+            <option value="/快速">/快速 · 整理 + 总结 + 一条建议</option>
+            <option value="/深度复盘">/深度复盘 · 详细分析</option>
+            <option value="/更新记忆">/更新记忆 · 集中筛选记忆</option>
+            <option value="/整理计划">/整理计划 · 提取目标与行动项</option>
+            <option value="/周总结">/周总结 · 汇总近期日志</option>
+            <option value="/月总结">/月总结 · 阶段变化评估</option>
+            <option value="/查看画像">/查看画像 · 输出当前画像</option>
+          </select>
+        </label>
+      </div>
+      <button class="btn" id="btnProcess" hidden>提交并处理</button>
     </div>
-    <p class="hint" id="modeHint" hidden></p>
-    <div class="composer-actions">
-      <button class="btn ghost" id="btnNoteImport" title="导入 TXT 或 Markdown 文件，可多选">导入文字</button>
-      <input type="file" id="fileNoteImport" accept=".txt,.md,text/plain,text/markdown" multiple hidden>
-      <button class="btn" id="btnProcess">提交并处理</button>
-    </div>
-    <p class="hint" id="procHint" role="status">原文保存后就可以离开，稍后回来读复盘。</p>
+    <input type="file" id="fileNoteImport" accept=".txt,.md,text/plain,text/markdown" multiple hidden>
+    <p class="hint writer-proc-hint" id="procHint" role="status" hidden>原文保存后就可以离开，稍后回来读复盘。</p>
   </div>
   <div class="card batch-import-card" id="batchImportCard" hidden>
     <div class="row" style="justify-content:space-between;align-items:center">
@@ -127,6 +188,16 @@
     </div>
   </div>
   <div class="card" id="unfinishedBox" hidden></div>
+  <details class="card quick-notes-fold" id="quickNotesFold">
+    <summary>随手记<span id="quickNotesBrief">灵感闪现</span></summary>
+    <div class="quick-notes-body">
+      <div class="quick-jot-form">
+        <input type="text" id="quickJotInput" maxlength="2000" placeholder="冒出一句想法？直接记下，不用等 AI…">
+        <button type="button" class="btn small" id="btnQuickJotSave">记下</button>
+      </div>
+      <div id="quickNotesList"></div>
+    </div>
+  </details>
   <details class="card streak-fold">
     <summary>自律记录<span id="streakBrief"></span></summary>
     <div class="streak-card" id="streakCard"></div>
@@ -136,10 +207,12 @@
 <!-- 日志 -->
 <section id="pane-log" class="pane" hidden>
   <div id="journalViews" role="group" aria-label="日志视图">
-    <button type="button" id="btnJournalView" aria-pressed="true">日志时间轴</button>
+    <button type="button" id="btnJournalView" aria-pressed="true">时间轴</button>
+    <button type="button" id="btnFilmView" aria-pressed="false">胶片</button>
     <button type="button" id="btnTopicView" aria-pressed="false">思想演变</button>
   </div>
   <section id="storyPanel" aria-label="思想演变" hidden></section>
+  <section id="filmstripPanel" aria-label="胶片式日记浏览" hidden></section>
   <div class="card cal-card" id="calendarCard" hidden>
     <div class="cal-head">
       <button type="button" class="btn ghost small" id="btnCalPrev" aria-label="上个月">‹</button>
@@ -181,6 +254,7 @@
     <div id="searchResults" hidden></div>
   </div>
 
+  <div class="card offline-outbox-card" id="offlineOutboxLog" hidden></div>
   <div id="logList"></div>
 </section>
 
@@ -267,6 +341,13 @@
 
 <!-- 记忆 -->
 <section id="pane-mem" class="pane" hidden>
+  <div class="card" id="highlightsCard">
+    <div class="row" style="justify-content:space-between;align-items:center">
+      <h2 style="font-size:17px;margin:0">我的摘录</h2>
+      <span class="hint" id="highlightsCount" style="margin:0"></span>
+    </div>
+    <div id="highlightsList"></div>
+  </div>
   <div class="card">
     <h2 style="font-size:17px">待审核记忆</h2>
     <p class="hint" style="margin:4px 0 8px">AI 提出的记忆先在这里等你的确认:单次出现的观察不会被直接写成你的长期特征。</p>
@@ -281,6 +362,22 @@
 
 <!-- 画像 -->
 <section id="pane-profile" class="pane" hidden>
+  <div class="card" style="padding:13px 16px;display:flex;flex-direction:column;gap:10px">
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+      <div>
+        <strong style="font-size:15px">拾光的理解修正</strong>
+        <div class="hint" style="margin:2px 0 0">对照近期真实记录，主动检查 AI 之前对你的理解是否过于简单。</div>
+      </div>
+      <button type="button" class="btn ghost small" id="btnProfileSelfCheck">重新审视 →</button>
+    </div>
+    <div style="border-top:1px solid var(--line);padding-top:10px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+      <div>
+        <strong style="font-size:15px">写给未来自己的信</strong>
+        <div class="hint" style="margin:2px 0 0">封存此刻的想法，到期开启并与后来的经历对照。<span id="profileLettersCount" style="margin-left:6px;color:var(--accent)"></span></div>
+      </div>
+      <button type="button" class="btn ghost small" id="btnOpenFutureLetters">写信 / 拆信 →</button>
+    </div>
+  </div>
   <div class="card profile-block" id="profileView"></div>
   <div class="card">
     <span class="chip acc" style="margin:0 0 6px">手动修订</span>
@@ -292,6 +389,7 @@
 </div>
 
 <nav class="tabs" id="navTabs" aria-label="主导航" hidden>
+  <span class="nav-indicator" id="navIndicator" aria-hidden="true"></span>
   <button data-pane="record" class="active" aria-current="page">记录</button>
   <button data-pane="log">日志</button>
   <button data-pane="chat">对话</button>
@@ -299,21 +397,181 @@
   <button data-pane="profile">画像</button>
 </nav>
 <div class="toast" id="toast"></div>
+<div class="sentence-sheet" id="sentenceActionSheet" role="dialog" aria-label="句子操作" hidden>
+  <div class="sent-sheet-head">
+    <div class="sent-sheet-quote" id="sentSheetQuote"></div>
+    <button type="button" class="btn ghost small" id="btnSentClose" aria-label="关闭">×</button>
+  </div>
+  <div class="sent-sheet-grid">
+    <button type="button" id="btnSentCopy">复制这句话</button>
+    <button type="button" class="is-accent" id="btnSentSave">收藏这句话</button>
+    <button type="button" id="btnSentNoteToggle">添加批注</button>
+    <button type="button" id="btnSentChat">与 AI 对话</button>
+    <button type="button" id="btnSentSimilar">查找类似想法</button>
+    <button type="button" id="btnSentLater">后来变了吗 →</button>
+  </div>
+  <div class="sent-note-wrap" id="sentNoteWrap" hidden>
+    <textarea id="sentNoteInput" rows="2" maxlength="500" placeholder="写下你对这句话的批注或此刻想法…"></textarea>
+    <button type="button" class="btn small" id="btnSentNoteSave">保存摘录与批注</button>
+  </div>
+</div>
+<dialog id="coverPickerDialog" class="sg-dialog" aria-label="更换日记封面">
+  <div class="sheet-handle" aria-hidden="true"></div>
+  <div class="row" style="justify-content:space-between;align-items:center">
+    <h2 style="margin:0;font-size:18px">更换这篇日记的风景封面</h2>
+    <button type="button" class="btn ghost small" id="btnCloseCoverPicker">关闭</button>
+  </div>
+  <div class="cover-grid" id="coverPickerGrid"></div>
+</dialog>
+<dialog id="futureLettersDialog" class="sg-dialog" aria-label="写给未来自己的信">
+  <div class="sheet-handle" aria-hidden="true"></div>
+  <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:10px">
+    <h2 style="margin:0;font-size:18px">写给未来自己的信</h2>
+    <button type="button" class="btn ghost small" id="btnCloseFutureLetters">关闭</button>
+  </div>
+  <input type="hidden" id="flSourceId">
+  <input type="text" id="flTitle" maxlength="120" placeholder="信件标题（选填）" style="width:100%;margin-bottom:8px">
+  <textarea id="flContent" rows="4" placeholder="写下此刻想对未来的自己说的话、期待或疑问…" style="width:100%"></textarea>
+  <div class="fl-presets">
+    <button type="button" class="btn ghost small" data-fl-preset="1m">一个月后</button>
+    <button type="button" class="btn ghost small" data-fl-preset="6m">半年后</button>
+    <button type="button" class="btn ghost small" data-fl-preset="1y">一年后</button>
+    <button type="button" class="btn ghost small" data-fl-preset="grad">毕业时</button>
+  </div>
+  <div class="row" style="justify-content:space-between;align-items:center;gap:8px;margin-bottom:12px">
+    <label class="hint" for="flOpenDate" style="margin:0">开启日期：<input type="date" id="flOpenDate" style="margin-left:6px"></label>
+    <button type="button" class="btn small" id="btnFlSave">封存这封信</button>
+  </div>
+  <div id="flList"></div>
+</dialog>
+<div class="card-action-sheet" id="cardActionSheet" role="dialog" aria-label="日记快捷操作" hidden>
+  <div class="row" style="justify-content:space-between;align-items:center">
+    <strong id="cardSheetTitle" style="font-size:15px">日记操作</strong>
+    <button type="button" class="btn ghost small" id="btnCardSheetClose">关闭</button>
+  </div>
+  <div class="card-action-list">
+    <button type="button" id="btnCardSheetRead">打开独立阅读器</button>
+    <button type="button" id="btnCardSheetCopy">复制正文与建议</button>
+    <button type="button" id="btnCardSheetCover">更换这篇日记的风景封面</button>
+    <button type="button" id="btnCardSheetLetter">封存为写给未来自己的信</button>
+    <button type="button" class="is-danger" id="btnCardSheetDelete">删除这篇日记</button>
+  </div>
+</div>
+<dialog id="appearanceDialog" class="sg-dialog" aria-label="外观与阅读设置">
+  <div class="sheet-handle" aria-hidden="true"></div>
+  <div class="row" style="justify-content:space-between;align-items:center">
+    <h2 style="margin:0;font-size:18px">外观与阅读</h2>
+    <button type="button" class="btn ghost small" id="btnCloseAppearance">完成</button>
+  </div>
+  <div class="ap-sec">
+    <div class="ap-label"><span>主题外观</span></div>
+    <div class="ap-seg" role="group" aria-label="主题">
+      <button type="button" data-ap-key="theme" data-ap-val="system">跟随系统</button>
+      <button type="button" data-ap-key="theme" data-ap-val="light">浅色</button>
+      <button type="button" data-ap-key="theme" data-ap-val="dark">深色</button>
+    </div>
+  </div>
+  <div class="ap-sec">
+    <div class="ap-label"><span>背景风格</span><button type="button" class="btn ghost small" id="btnApFavCurrent">♥ 收藏当前风景</button></div>
+    <div class="ap-seg" role="group" aria-label="背景风格">
+      <button type="button" data-ap-key="bgMode" data-ap-val="all">随机山川</button>
+      <button type="button" data-ap-key="bgMode" data-ap-val="snow">雪山</button>
+      <button type="button" data-ap-key="bgMode" data-ap-val="lake">湖泊</button>
+      <button type="button" data-ap-key="bgMode" data-ap-val="forest">森林</button>
+      <button type="button" data-ap-key="bgMode" data-ap-val="favorites">收藏夹</button>
+      <button type="button" data-ap-key="bgMode" data-ap-val="solid">纯色</button>
+    </div>
+    <div class="ap-swatches" id="apSolidSwatches" hidden>
+      <button type="button" class="ap-swatch" data-ap-key="solidColor" data-ap-val="#F6F3EC" style="background:#F6F3EC" aria-label="宣纸暖白" title="宣纸暖白"></button>
+      <button type="button" class="ap-swatch" data-ap-key="solidColor" data-ap-val="#EDF2EE" style="background:#EDF2EE" aria-label="远山青灰" title="远山青灰"></button>
+      <button type="button" class="ap-swatch" data-ap-key="solidColor" data-ap-val="#EEF3F7" style="background:#EEF3F7" aria-label="晴空雾蓝" title="晴空雾蓝"></button>
+      <button type="button" class="ap-swatch" data-ap-key="solidColor" data-ap-val="#141D24" style="background:#141D24" aria-label="深夜墨青" title="深夜墨青"></button>
+    </div>
+  </div>
+  <div class="ap-sec">
+    <div class="ap-label"><span>背景切换频率</span></div>
+    <div class="ap-seg" role="group" aria-label="背景切换频率">
+      <button type="button" data-ap-key="bgCadence" data-ap-val="open">每次打开</button>
+      <button type="button" data-ap-key="bgCadence" data-ap-val="daily">每天一张</button>
+      <button type="button" data-ap-key="bgCadence" data-ap-val="fixed">固定当前</button>
+    </div>
+  </div>
+  <div class="ap-sec">
+    <div class="ap-label"><span>我收藏的风景</span></div>
+    <div class="ap-fav-strip" id="apFavList"></div>
+  </div>
+  <div class="ap-sec">
+    <div class="ap-label"><span>卡片透明度</span><span id="apOpacityVal">84%</span></div>
+    <input type="range" class="ap-slider" id="apOpacity" min="50" max="96" step="2" value="84">
+    <div class="ap-label" style="margin-top:10px"><span>背景模糊程度</span><span id="apBlurVal">0px</span></div>
+    <input type="range" class="ap-slider" id="apBlur" min="0" max="16" step="1" value="0">
+  </div>
+  <div class="ap-sec">
+    <div class="ap-label"><span>阅读字体</span></div>
+    <div class="ap-seg" role="group" aria-label="字体">
+      <button type="button" data-ap-key="font" data-ap-val="serif">宋体</button>
+      <button type="button" data-ap-key="font" data-ap-val="sans">黑体</button>
+      <button type="button" data-ap-key="font" data-ap-val="system">系统字体</button>
+    </div>
+    <div class="ap-label" style="margin-top:10px"><span>字号大小</span><span id="apFontSizeVal">16px</span></div>
+    <div class="ap-seg" style="margin-bottom:8px">
+      <button type="button" data-ap-key="fontSize" data-ap-val="14">小</button>
+      <button type="button" data-ap-key="fontSize" data-ap-val="16">标准</button>
+      <button type="button" data-ap-key="fontSize" data-ap-val="19">大</button>
+    </div>
+    <input type="range" class="ap-slider" id="apFontSize" min="14" max="22" step="1" value="16">
+  </div>
+  <div class="ap-sec">
+    <div class="ap-label"><span>动效风格</span></div>
+    <div class="ap-seg" role="group" aria-label="动效风格">
+      <button type="button" data-ap-key="motion" data-ap-val="full">完整</button>
+      <button type="button" data-ap-key="motion" data-ap-val="light">轻量</button>
+      <button type="button" data-ap-key="motion" data-ap-val="off">关闭</button>
+    </div>
+  </div>
+  <div class="ap-sec">
+    <label class="ap-switch-row">
+      <span>切到后台时自动遮罩隐藏日记</span>
+      <input type="checkbox" id="apPrivacyToggle">
+    </label>
+    <label class="ap-switch-row">
+      <span>轻触震动反馈（设备支持时）</span>
+      <input type="checkbox" id="apHapticsToggle" checked>
+    </label>
+  </div>
+  <div class="ap-sec">
+    <div class="ap-label"><span>本机离线数据与隐私</span></div>
+    <p class="hint" id="offlinePrivacyStatus" style="margin:0 0 8px">退出登录时自动清空本机离线历史缓存。</p>
+    <button type="button" class="btn ghost small" id="btnClearOfflineCache">清空本机离线历史缓存</button>
+  </div>
+</dialog>
 <dialog id="appMenu" aria-labelledby="menuTitle">
+  <div class="sheet-handle" aria-hidden="true"></div>
   <div class="row"><h2 id="menuTitle">更多选项</h2><button type="button" id="btnCloseMenu" aria-label="关闭菜单" autofocus></button></div>
   <div class="menu-items">
+    <button type="button" id="btnOpenAppearance">外观与阅读设置</button>
     <a href="/api/export/md" download>导出 Markdown 日记</a>
     <a href="/api/export/json" download>导出 JSON 备份</a>
     <button type="button" id="btnImport">导入 JSON 备份</button>
     <button type="button" id="btnLogout">退出登录</button>
   </div>
-  <p>日记保存在服务器上，建议定期导出备份。</p>
+  <p>日记保存在服务器上，已登录设备同步保留离线阅读缓存。</p>
   <a id="sceneryCredit" target="_blank" rel="noopener noreferrer" hidden></a>
 </dialog>
 <input type="file" id="fileImport" accept=".json" hidden>
 
-<script src="/app.js?v=50"></script>
-<script src="/reflections.js?v=1"></script>
-<script src="/shell.js?v=1"></script>
+<script src="/app.js?v=55"></script>
+<script src="/offline.js?v=1"></script>
+<script src="/appearance.js?v=1"></script>
+<script src="/scenery.js?v=3"></script>
+<script src="/writer.js?v=1"></script>
+<script src="/motion.js?v=1"></script>
+<script src="/jots.js?v=1"></script>
+<script src="/explore.js?v=2"></script>
+<script src="/growth.js?v=1"></script>
+<script src="/reader.js?v=3"></script>
+<script src="/reflections.js?v=5"></script>
+<script src="/native.js?v=1"></script>
+<script src="/shell.js?v=4"></script>
 </body>
 </html>

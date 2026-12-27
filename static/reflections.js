@@ -1,21 +1,61 @@
 "use strict";
 
-/* 回看只在用户点开时请求。引文、解读、原文片段仅保留在当前视图。 */
+/* 思想演变三合一视图：想法的来路（时间轴）/ AI 建议后续验证 / AI 主动修正对你的理解。 */
 var reflectionRequest = null;
+var _reflectionMode = "story"; // "story" | "advice" | "correction"
 
 function showJournalView() {
   if (reflectionRequest && reflectionRequest.controller) reflectionRequest.controller.abort();
   reflectionRequest = null;
+  if (typeof _logDisplayMode !== "undefined") _logDisplayMode = "timeline";
   $("pane-log").classList.remove("story-mode");
   $("storyPanel").hidden = true;
   $("storyPanel").textContent = "";
+  if ($("filmstripPanel")) $("filmstripPanel").hidden = true;
+  if ($("logList")) $("logList").hidden = false;
+  if ($("btnFilmView")) $("btnFilmView").setAttribute("aria-pressed", "false");
   $("btnJournalView").setAttribute("aria-pressed", "true");
   $("btnTopicView").setAttribute("aria-pressed", "false");
+}
+
+function openStoryView(entryId, fromRecord, mode) {
+  if (typeof window._openReflectionPanel === "function") {
+    window._openReflectionPanel(entryId || null, !!fromRecord, mode || "story");
+  }
 }
 
 (function initStories() {
   var panel = $("storyPanel");
   var labels = {raw: "原始记录", edited: "修订正文", polished: "整理稿摘录"};
+
+  function renderSubtabs(activeMode) {
+    var tabs = [
+      ["story", "想法来路"],
+      ["chapters", "人生章节"],
+      ["past-self", "过去怎么想"],
+      ["mind-map", "认知地图"],
+      ["predictions", "预测对照"],
+      ["value-shifts", "观点变化"],
+      ["loops", "循环模式"],
+      ["advice", "建议验证"],
+      ["correction", "理解修正"],
+      ["milestones", "微小改变"]
+    ];
+    return '<div class="reflect-subtabs is-scroll" role="tablist" aria-label="成长洞察维度">' +
+      tabs.map(function (t) {
+        return '<button type="button" data-ref-mode="' + t[0] + '" aria-pressed="' + (activeMode === t[0]) + '">' + t[1] + '</button>';
+      }).join("") + '</div>';
+  }
+
+  function bindSubtabs() {
+    panel.querySelectorAll("[data-ref-mode]").forEach(function (btn) {
+      btn.onclick = function () {
+        var m = btn.dataset.refMode;
+        if (m === _reflectionMode && reflectionRequest && !reflectionRequest.entryId) return;
+        openPanel(null, false, m);
+      };
+    });
+  }
 
   function displayThread(thread) {
     var group = document.createElement("article");
@@ -30,14 +70,17 @@ function showJournalView() {
     var detail = group.querySelector(".story-source");
     var nav = group.querySelectorAll(".story-nav button");
     var selected = null;
-    var cards = thread.points.map(function (point) {
+    var cards = thread.points.map(function (point, idx) {
       var button = document.createElement("button");
       button.type = "button";
       button.className = "story-point";
       button.setAttribute("aria-expanded", "false");
-      button.innerHTML = '<span class="story-date">' + esc(fmtTimelineDate(point.date)) + '</span>' +
+      var stepTag = ("0" + (idx + 1)).slice(-2);
+      var stageLabel = idx === 0 ? "最初记录" : (idx === thread.points.length - 1 ? "新的认识" : "中途变化");
+      button.innerHTML = '<span class="story-date"><span class="story-step-num">' + stepTag + '</span>' + esc(fmtTimelineDate(point.date)) +
+        '<span class="story-stage">' + stageLabel + '</span></span>' +
         '<span class="story-quote">' + esc(point.quote) + '</span>' +
-        '<span class="story-kind">' + esc(labels[point.kind]) + ' · 查看上下文</span>';
+        '<span class="story-kind">' + esc(labels[point.kind]) + ' · 展开上下文</span>';
       button.onclick = function () {
         if (selected) selected.setAttribute("aria-expanded", "false");
         if (selected === button) {
@@ -87,23 +130,128 @@ function showJournalView() {
     updateNav();
   }
 
-  function openStory(entryId, fromRecord) {
+  function renderAdviceAudit(items) {
+    var statusMap = {
+      helped: { cls: "is-helped", text: "✓ 后续显示有帮助" },
+      limited: { cls: "is-limited", text: "△ 存在局限 / 与建议不符" },
+      unverified: { cls: "is-unverified", text: "○ 尚无记录可以验证" }
+    };
+    items.forEach(function (it) {
+      var st = statusMap[it.status] || statusMap.unverified;
+      var card = document.createElement("article");
+      card.className = "audit-card";
+      var followHtml = (it.followup && it.followup.length)
+        ? it.followup.map(function (f) {
+            return '<button type="button" class="audit-quote-btn" data-open-eid="' + esc(f.id) + '">' +
+              '<b>' + esc(f.date) + '</b>：' + esc(f.quote) + '</button>';
+          }).join("")
+        : '<span class="hint">尚无记录可以验证</span>';
+      card.innerHTML = '<div class="audit-head">' +
+          '<span class="audit-badge ' + st.cls + '">' + st.text + '</span>' +
+          '<button type="button" class="btn ghost small" data-open-eid="' + esc(it.entryId) + '">' + esc(it.entryDate) + ' 原日记</button>' +
+        '</div>' +
+        '<table class="audit-table"><tbody>' +
+          '<tr><th>当时的困惑</th><td>' + esc(it.concern) + '</td></tr>' +
+          '<tr><th>当时的建议</th><td>' + esc(it.advice) + '</td></tr>' +
+          '<tr><th>后来的记录</th><td>' + followHtml + '</td></tr>' +
+          '<tr><th>实际结果</th><td>' + esc(it.outcome) + '</td></tr>' +
+          '<tr><th>重新判断</th><td><b>' + esc(it.reassessment) + '</b></td></tr>' +
+        '</tbody></table>';
+      card.querySelectorAll("[data-open-eid]").forEach(function (b) {
+        b.onclick = function () { openEntryById(+b.dataset.openEid); };
+      });
+      panel.appendChild(card);
+    });
+  }
+
+  function renderSelfCorrection(revisions) {
+    revisions.forEach(function (rev) {
+      var card = document.createElement("article");
+      card.className = "corr-card";
+      function quoteList(arr, title) {
+        if (!arr || !arr.length) return "";
+        return '<div class="corr-ev-group"><div class="corr-ev-title">' + title + '</div>' +
+          arr.map(function (p) {
+            return '<button type="button" class="audit-quote-btn" data-open-eid="' + esc(p.id) + '">' +
+              '<b>' + esc(p.date) + '</b>：' + esc(p.quote) + '</button>';
+          }).join("") + '</div>';
+      }
+      card.innerHTML = '<div class="corr-head">' +
+          '<h3 style="margin:0;font-size:17px">' + esc(rev.topic) + '</h3>' +
+          (rev.archiveId ? '<button type="button" class="btn ghost small" data-goto-profile="1">去画像核对</button>' : '') +
+        '</div>' +
+        '<div class="corr-prior"><b>之前的理解：</b>' + esc(rev.priorUnderstanding) + '</div>' +
+        '<div class="corr-revised"><b>修正后的理解：</b>' + esc(rev.revisedUnderstanding) + '</div>' +
+        quoteList(rev.supporting, "曾支持旧判断的记录") +
+        quoteList(rev.challenging, "促成这次修正的新记录");
+      card.querySelectorAll("[data-open-eid]").forEach(function (b) {
+        b.onclick = function () { openEntryById(+b.dataset.openEid); };
+      });
+      var gp = card.querySelector("[data-goto-profile]");
+      if (gp) gp.onclick = function () { switchPane("profile"); };
+      panel.appendChild(card);
+    });
+  }
+
+  function openPanel(entryId, fromRecord, mode) {
     if (_editingEntry !== null) { toast("先保存或取消正文编辑，再查看思想变化"); return; }
-    if (fromRecord) switchPane("log");
+    mode = mode || "story";
+    _reflectionMode = mode;
+    if (fromRecord || document.body.dataset.pane !== "log") switchPane("log");
     if (typeof setLogPanel === "function") setLogPanel(null);
     setReadingMode(false);
     showJournalView();
-    var request = {entryId: entryId, controller: typeof AbortController === "function" ? new AbortController() : null};
+    var request = {entryId: entryId, mode: mode, controller: typeof AbortController === "function" ? new AbortController() : null};
     reflectionRequest = request;
     $("pane-log").classList.add("story-mode");
     $("btnJournalView").setAttribute("aria-pressed", "false");
     $("btnTopicView").setAttribute("aria-pressed", "true");
     panel.hidden = false;
-    panel.innerHTML = '<div class="story-heading"><h2>' + (entryId ? "后来呢" : "想法的来路") + '</h2>' +
+
+    var titleMap = {
+      story: entryId ? "后来呢" : "想法的来路",
+      chapters: "人生章节",
+      "past-self": "过去的我会怎么想",
+      "mind-map": "个人认知地图",
+      predictions: "预测与现实对照",
+      "value-shifts": "观点矛盾与价值观变化",
+      loops: "反复陷入的循环",
+      advice: "AI 建议的后续验证",
+      correction: "拾光的理解修正",
+      milestones: "微小的改变"
+    };
+    var subMap = {
+      story: entryId ? "沿着后续日期，看看这件事后来的走向" : "沿着时间，看一个想法如何慢慢松动、反复或清晰",
+      chapters: "把真实日记按阶段整理成一本可编辑的个人自传",
+      "past-self": "严格区分当时原话与 AI 推测，不以今日结果倒推过去",
+      "mind-map": "将反复思考的主题织成可拖动、可缩放的认知树",
+      predictions: "核对曾经的担忧与预判，证据不足保持未知、不算虚假准确率",
+      "value-shifts": "对照不同时期的观点与关注点，同时保留情境不同的可能",
+      loops: "识别多次重复的循环环节，并呈现跳出循环的反例",
+      advice: "对照过去建议与后续真实记录，没有后续则诚实标明尚无记录可验证",
+      correction: "结合近期真实行动，主动检查并修正过去可能过于简单的理解",
+      milestones: "只呈现日记里有据可查的「第一次」与静默进步，不打分不催促"
+    };
+    var loadingMap = {
+      story: entryId ? "正在找这件事的后续记录…" : "正在对照不同日期写下的想法…",
+      chapters: "正在读取人生章节…",
+      "past-self": "",
+      "mind-map": "正在绘制你的个人认知地图…",
+      predictions: "正在核对历史预测与后续真实结果…",
+      "value-shifts": "正在对照跨时期观点与价值观张力…",
+      loops: "正在寻找多次反复出现的循环与反例…",
+      advice: "正在用后续日记自动核验过去的建议…",
+      correction: "正在重读你的档案与近期记录，核查理解偏差…",
+      milestones: "正在梳理那些容易被忽视的微小改变…"
+    };
+
+    panel.innerHTML = '<div class="story-heading"><div><h2>' + titleMap[mode] + '</h2>' +
+      '<p class="story-sub">' + subMap[mode] + '</p></div>' +
       '<button class="btn ghost small" type="button" id="btnStoryBack">' +
       (fromRecord ? "回到那年今日" : entryId ? "回到这篇日记" : "回到日志") + '</button></div>' +
-      '<p class="story-status" role="status"><span class="spin2"></span> ' +
-      (entryId ? "正在找这件事的后续记录…" : "正在对照不同日期写下的想法…") + '</p>';
+      (entryId ? "" : renderSubtabs(mode)) +
+      '<p class="story-status" role="status"><span class="spin2"></span> ' + loadingMap[mode] + '</p>';
+    bindSubtabs();
     $("btnStoryBack").onclick = function () {
       showJournalView();
       if (fromRecord) switchPane("record");
@@ -112,8 +260,130 @@ function showJournalView() {
     };
     window.scrollTo(0, 0);
     var status = panel.querySelector(".story-status");
+    var signal = request.controller && request.controller.signal;
+
+    if (mode === "chapters" && typeof renderChaptersView === "function") {
+      renderChaptersView(panel, status);
+      return;
+    }
+    if (mode === "past-self" && typeof renderPastSelfView === "function") {
+      renderPastSelfView(panel, status);
+      return;
+    }
+    if (mode === "mind-map") {
+      api("POST", "/api/reflections/mind-map", {}, signal).then(function (data) {
+        if (reflectionRequest !== request) return;
+        status.textContent = "已梳理 " + (data.examinedEntries || 0) + " 篇记录中的长期思考主题：";
+        var box = document.createElement("div");
+        var det = document.createElement("div");
+        det.className = "mm-detail";
+        det.hidden = true;
+        panel.appendChild(box);
+        panel.appendChild(det);
+        if (typeof renderMindMapSVG === "function") renderMindMapSVG(box, data, det);
+      }).catch(function (err) {
+        if (reflectionRequest !== request) return;
+        renderRetry(status, err.message || "暂时无法生成认知地图", function () { openPanel(null, false, "mind-map"); });
+      });
+      return;
+    }
+    if (mode === "predictions") {
+      api("POST", "/api/reflections/predictions", {}, signal).then(function (data) {
+        if (reflectionRequest !== request) return;
+        if (!data.items || !data.items.length) {
+          status.textContent = "目前日记里还没找到足够清晰的预测可供对照。";
+          return;
+        }
+        status.textContent = "从 " + (data.examinedEntries || 0) + " 篇日记中核对了 " + data.items.length + " 条预测：";
+        if (typeof renderPredictionsView === "function") renderPredictionsView(panel, data);
+      }).catch(function (err) {
+        if (reflectionRequest !== request) return;
+        renderRetry(status, err.message || "预测对照失败", function () { openPanel(null, false, "predictions"); });
+      });
+      return;
+    }
+    if (mode === "value-shifts") {
+      api("POST", "/api/reflections/value-shifts", {}, signal).then(function (data) {
+        if (reflectionRequest !== request) return;
+        if (!data.shifts || !data.shifts.length) {
+          status.textContent = "对照了 " + (data.examinedEntries || 0) + " 篇记录，暂未发现明显的跨时期观点转向。";
+          return;
+        }
+        status.textContent = "对照了 " + data.examinedEntries + " 篇记录，找到 " + data.shifts.length + " 组值得回看的观点变化：";
+        if (typeof renderValueShiftsView === "function") renderValueShiftsView(panel, data.shifts);
+      }).catch(function (err) {
+        if (reflectionRequest !== request) return;
+        renderRetry(status, err.message || "观点变化分析失败", function () { openPanel(null, false, "value-shifts"); });
+      });
+      return;
+    }
+    if (mode === "loops") {
+      api("POST", "/api/reflections/loops", {}, signal).then(function (data) {
+        if (reflectionRequest !== request) return;
+        if (!data.loops || !data.loops.length) {
+          status.textContent = "对照了 " + (data.examinedEntries || 0) + " 篇记录，暂未发现跨多次出现的明显循环模式。";
+          return;
+        }
+        status.textContent = "对照了 " + data.examinedEntries + " 篇记录，识别出 " + data.loops.length + " 个可能反复出现的循环：";
+        if (typeof renderLoopsView === "function") renderLoopsView(panel, data.loops);
+      }).catch(function (err) {
+        if (reflectionRequest !== request) return;
+        renderRetry(status, err.message || "循环分析失败", function () { openPanel(null, false, "loops"); });
+      });
+      return;
+    }
+    if (mode === "milestones") {
+      api("POST", "/api/reflections/milestones", {}, signal).then(function (data) {
+        if (reflectionRequest !== request) return;
+        if (!data.milestones || !data.milestones.length) {
+          status.textContent = "目前记录还在积累中，等写下更多经历后，这里会替你记住那些静默的进步。";
+          return;
+        }
+        status.textContent = "从 " + (data.examinedEntries || 0) + " 篇真实日记中，整理出 " + data.milestones.length + " 个值得被看见的微小改变：";
+        if (typeof renderMilestonesView === "function") renderMilestonesView(panel, data.milestones);
+      }).catch(function (err) {
+        if (reflectionRequest !== request) return;
+        renderRetry(status, err.message || "整理失败", function () { openPanel(null, false, "milestones"); });
+      });
+      return;
+    }
+
+    if (mode === "advice") {
+      api("POST", "/api/reflections/advice-audit", {}, signal).then(function (data) {
+        if (reflectionRequest !== request) return;
+        var items = Array.isArray(data.items) ? data.items : [];
+        if (!items.length) {
+          status.textContent = "目前还没有包含 AI 建议的正式日记可供核验。";
+          return;
+        }
+        status.textContent = "已核验 " + data.examinedAdvice + " 条历史建议与 " + data.examinedLater + " 篇后续记录：";
+        renderAdviceAudit(items);
+      }).catch(function (err) {
+        if (reflectionRequest !== request) return;
+        renderRetry(status, err.message || "暂时无法完成验证", function () { openPanel(null, false, "advice"); });
+      });
+      return;
+    }
+
+    if (mode === "correction") {
+      api("POST", "/api/reflections/self-correction", {}, signal).then(function (data) {
+        if (reflectionRequest !== request) return;
+        var revs = Array.isArray(data.revisions) ? data.revisions : [];
+        if (!revs.length) {
+          status.textContent = "对照了 " + (data.examinedEntries || 0) + " 篇记录与 " + (data.examinedArchive || 0) + " 条档案，暂未发现明显需要修正的旧判断。";
+          return;
+        }
+        status.textContent = "对照了 " + data.examinedEntries + " 篇记录与 " + data.examinedArchive + " 条档案，发现 " + revs.length + " 处值得重新理解的地方：";
+        renderSelfCorrection(revs);
+      }).catch(function (err) {
+        if (reflectionRequest !== request) return;
+        renderRetry(status, err.message || "暂时无法完成理解修正", function () { openPanel(null, false, "correction"); });
+      });
+      return;
+    }
+
     var body = entryId ? {entryId: entryId} : {};
-    api("POST", "/api/reflections", body, request.controller && request.controller.signal)
+    api("POST", "/api/reflections", body, signal)
       .then(function (data) {
         if (reflectionRequest !== request) return;
         var coverage = data.examinedCount ? "本次对照了 " + data.examinedCount + " / " + data.totalCount + " 篇日记的摘录。" : "";
@@ -128,27 +398,37 @@ function showJournalView() {
       })
       .catch(function (err) {
         if (reflectionRequest !== request) return;
-        status.textContent = (err.message || "暂时无法回看") + " ";
-        var retry = document.createElement("button");
-        retry.className = "btn ghost small";
-        retry.type = "button";
-        retry.textContent = "重试";
-        retry.onclick = function () { openStory(entryId, fromRecord); };
-        status.appendChild(retry);
+        renderRetry(status, err.message || "暂时无法回看", function () { openPanel(entryId, fromRecord, "story"); });
       });
   }
+
+  function renderRetry(statusEl, msg, retryFn) {
+    statusEl.textContent = msg + " ";
+    var retry = document.createElement("button");
+    retry.className = "btn ghost small";
+    retry.type = "button";
+    retry.textContent = "重试";
+    retry.onclick = retryFn;
+    statusEl.appendChild(retry);
+  }
+
+  window._openReflectionPanel = openPanel;
 
   $("btnJournalView").onclick = showJournalView;
   $("btnTopicView").onclick = function () {
     if (reflectionRequest && !reflectionRequest.entryId) return;
-    openStory(null, false);
+    openPanel(null, false, "story");
   };
   $("btnRevisitLater").onclick = function () {
     var id = Number($("btnRevisitOpen").dataset.source);
-    if (id) openStory(id, true);
+    if (id) openPanel(id, true, "story");
   };
   $("logList").addEventListener("click", function (event) {
     var button = event.target.closest("[data-follow-story]");
-    if (button) openStory(Number(button.dataset.followStory), false);
+    if (button) openPanel(Number(button.dataset.followStory), false, "story");
   });
+  var profCheck = $("btnProfileSelfCheck");
+  if (profCheck) {
+    profCheck.onclick = function () { openPanel(null, false, "correction"); };
+  }
 })();

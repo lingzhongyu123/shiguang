@@ -11,11 +11,11 @@ from datetime import datetime, timedelta
 import psycopg2.extras
 from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Request, Response
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import PlainTextResponse, StreamingResponse
+from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import auth, config, db, export, llm, parser, dates, reflections
+from . import auth, config, db, export, insights, llm, parser, dates, reflections, scenery_meta
 
 BOOT_ID = uuid.uuid4().hex[:16]
 _lease_stop = threading.Event()
@@ -71,6 +71,7 @@ async def lifespan(_app):
 
 app = FastAPI(title="拾光", lifespan=lifespan)
 app.include_router(reflections.router)
+app.include_router(insights.router)
 app.add_middleware(GZipMiddleware, minimum_size=600)
 
 
@@ -676,6 +677,43 @@ def _process(jid, body, attempt=0):
             except llm.LLMError:
                 query_vec = None
         related = search_related(conn, query_vec, top_k=8)  # 跨时间关联是核心能力,多召回几条
+        distress_hint = False
+        if body.raw and body.mode not in ('/只润色', '/周总结', '/月总结', '/查看画像') and llm.detect_distress(body.raw):
+            distress_hint = True
+            seen_rel_ids = {r["source_id"] for r in related if r.get("source_type") == "entry"}
+            seen_rel_ids.update(r["id"] for r in recent)
+            with conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cur:
+                cur.execute(
+                    """SELECT id, date, polished, raw, summary
+                       FROM entries
+                       WHERE COALESCE(mode, '') NOT IN ('/周总结', '/月总结', '/查看画像')
+                         AND NOT COALESCE(derived_stale, FALSE)
+                       ORDER BY date DESC, id DESC LIMIT 40"""
+                )
+                extra_rows = cur.fetchall()
+            # 优先补充跨期真实推进与曾渡过的困难时刻，供 AI 有迹可循地温和召回
+            progress_cues = ("完成", "联系", "开始", "参加", "突破", "解决", "推进", "坚持", "面谈", "论文", "组会", "尝试")
+            added = 0
+            for er in extra_rows:
+                eid = int(er["id"])
+                if eid in seen_rel_ids:
+                    continue
+                txt = (er["polished"] or er["raw"] or "").strip()
+                if not txt:
+                    continue
+                if any(k in txt for k in progress_cues) or llm.detect_distress(txt):
+                    related.append({
+                        "source_type": "entry",
+                        "source_id": eid,
+                        "content": llm.history_excerpt(txt, 900),
+                        "date": er["date"] or "",
+                        "prior_ai_note": "",
+                        "score": 0.55,
+                    })
+                    seen_rel_ids.add(eid)
+                    added += 1
+                    if added >= 4:
+                        break
         # 周/月总结按日期范围取全量记录:语义检索召回的只是相关子集,总结必须覆盖整个期间
         period_entries = None
         if body.mode in ("/周总结", "/月总结"):
@@ -690,6 +728,8 @@ def _process(jid, body, attempt=0):
                                    body.raw.strip(), date, body.mode,
                                    period_entries=period_entries,
                                    period_range=dates.period_window(body.mode, date) if period_entries is not None else None)
+    if distress_hint:
+        prompt += "\n\n【补充提示：本次日记表达了明显的挫败或停滞感。请在理解与回应中先接住感受，优先从上面真实提供的历史日志中温和召回过去类似难关或近期确实发生过的具体推进（注明日期与 [日志 #编号]）；所有安慰必须有迹可循，同时允许作者此刻只是想倾诉。】"
     allowed_entries = _build_allowed_entries(recent, related, period_entries)
     deep = body.mode in llm.DEEP_MODES
     _job_update(jid, stage="generating", attempt=attempt)
@@ -734,8 +774,9 @@ def _process(jid, body, attempt=0):
                  llm.PROMPT_VERSION, llm.model_for(deep)))
             row = cur.fetchone()
             entry_id = row["id"]
-            cur.execute("UPDATE entries SET processing_warning=%s WHERE id=%s",
-                        (parsed.get('warning', ''), entry_id))
+            cover_slug = scenery_meta.pick_cover_scenery(parsed["polished"] or parsed["raw"], parsed["mode"], entry_id)
+            cur.execute("UPDATE entries SET processing_warning=%s, cover_scenery=%s WHERE id=%s",
+                        (parsed.get('warning', ''), cover_slug, entry_id))
             for m in parsed["memories"]:
                 cur.execute(
                     "INSERT INTO pending_memories(text,cat,src_entry,evi,confidence,note)"
@@ -949,7 +990,7 @@ def _process_reprocess(jid, eid, expected_version, attempt=0):
 _ENTRY_COLS = (
     "id,date,mode,raw,polished,summary,understanding,perspective,growth,takeaway,"
     "advice,advice_refs,mempack,profile_delta,evidence,prompt_version,model,"
-    "created_at,processing_warning,derived_stale,content_version"
+    "created_at,processing_warning,derived_stale,content_version,cover_scenery"
 )
 
 
@@ -1700,6 +1741,15 @@ def get_bootstrap(response: Response, limit: int = 60, month: str = "", previous
                 }
                 for r in cur.fetchall()
             ]
+            cur.execute("SELECT id, date, content, merged_entry_id, created_at FROM quick_notes ORDER BY id DESC LIMIT 60")
+            quick_notes = [db.quick_note_to_dict(r) for r in cur.fetchall()]
+            cur.execute("SELECT id, entry_id, entry_date, quote, note, created_at FROM highlights ORDER BY id DESC LIMIT 100")
+            highlights = [db.highlight_to_dict(r) for r in cur.fetchall()]
+            cur.execute("SELECT * FROM future_letters ORDER BY open_date ASC, id DESC LIMIT 50")
+            future_letters = [db.future_letter_to_dict(r, today=today) for r in cur.fetchall()]
+            cur.execute("SELECT * FROM life_chapters ORDER BY start_date ASC, id ASC")
+            chapters = [db.chapter_to_dict(r) for r in cur.fetchall()]
+        parallel_moments = insights.build_parallel_moments(conn)
         with conn.cursor() as cur:
             cur.execute(
                 """SELECT id, date, LEFT(BTRIM(polished), 800),
@@ -1744,6 +1794,11 @@ def get_bootstrap(response: Response, limit: int = 60, month: str = "", previous
             "moods": cal_moods,
         },
         "abstinence": abstinence,
+        "quickNotes": quick_notes,
+        "highlights": highlights,
+        "futureLetters": future_letters,
+        "chapters": chapters,
+        "parallelMoments": parallel_moments,
         "jobs": jobs,
         "chats": chats,
         "revisit": revisit,
@@ -2691,6 +2746,14 @@ def _export_data(*, for_backup=False):
             moods = [db.mood_to_dict(r) for r in cur.fetchall()]
             cur.execute("SELECT * FROM abstinences ORDER BY id")
             abstinence = [db.abstinence_to_dict(r) for r in cur.fetchall()]
+            cur.execute("SELECT * FROM quick_notes ORDER BY id")
+            quick_notes = [db.quick_note_to_dict(r) for r in cur.fetchall()]
+            cur.execute("SELECT * FROM highlights ORDER BY id")
+            highlights = [db.highlight_to_dict(r) for r in cur.fetchall()]
+            cur.execute("SELECT * FROM future_letters ORDER BY id")
+            future_letters = [db.future_letter_to_dict(r, today="") for r in cur.fetchall()]
+            cur.execute("SELECT * FROM life_chapters ORDER BY start_date ASC, id ASC")
+            chapters = [db.chapter_to_dict(r) for r in cur.fetchall()]
             cur.execute("SELECT id,raw,mode,date,created_at FROM jobs WHERE status IN ('queued','running','failed') AND target_entry_id IS NULL")
             unfinished = [dict(r) for r in cur.fetchall()]
             rows = _entries_with_events(conn, limit=None, for_backup=for_backup)  # 备份必须全量,不截断
@@ -2700,6 +2763,10 @@ def _export_data(*, for_backup=False):
             "pending": pending, "todos": todos, "events": events, "goals": goals,
             "moods": moods,
             "abstinence": abstinence,
+            "quickNotes": quick_notes,
+            "highlights": highlights,
+            "futureLetters": future_letters,
+            "chapters": chapters,
             "rows": rows,
             "unfinishedJobs": unfinished,
         }
@@ -2973,9 +3040,206 @@ async def import_backup(request: Request, tasks: BackgroundTasks):
                     (s_date, e_date, days_val, note, is_active),
                 )
                 n_abst += 1
+            for qn in d.get("quickNotes", []):
+                if not isinstance(qn, dict):
+                    continue
+                q_content = str(qn.get("content") or "").strip()
+                if not q_content:
+                    continue
+                q_date = dates.valid_date(str(qn.get("date") or "").strip()) or dates.today()
+                cur.execute("SELECT 1 FROM quick_notes WHERE date=%s AND content=%s LIMIT 1", (q_date, q_content))
+                if cur.fetchone():
+                    continue
+                merged_id = entry_map.get(qn.get("mergedEntryId"))
+                cur.execute(
+                    "INSERT INTO quick_notes(date, content, merged_entry_id, created_at) VALUES(%s, %s, %s, COALESCE(NULLIF(%s,''), to_char(now() AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI:SS')))",
+                    (q_date, q_content, merged_id, str(qn.get("createdAt") or "")),
+                )
+            for hl in d.get("highlights", []):
+                if not isinstance(hl, dict):
+                    continue
+                h_quote = str(hl.get("quote") or "").strip()
+                if not h_quote:
+                    continue
+                h_date = str(hl.get("entryDate") or "").strip()[:10]
+                h_note = str(hl.get("note") or "").strip()[:500]
+                mapped_eid = entry_map.get(hl.get("entryId"))
+                cur.execute("SELECT 1 FROM highlights WHERE quote=%s AND entry_date=%s LIMIT 1", (h_quote, h_date))
+                if cur.fetchone():
+                    continue
+                cur.execute(
+                    "INSERT INTO highlights(entry_id, entry_date, quote, note, created_at) VALUES(%s, %s, %s, %s, COALESCE(NULLIF(%s,''), to_char(now() AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI:SS')))",
+                    (mapped_eid, h_date, h_quote, h_note, str(hl.get("createdAt") or "")),
+                )
+            for fl in d.get("futureLetters", []):
+                if not isinstance(fl, dict) or not fl.get("content") or not dates.valid_date(str(fl.get("openDate") or "")):
+                    continue
+                cur.execute("SELECT 1 FROM future_letters WHERE open_date=%s AND content=%s LIMIT 1",
+                            (fl["openDate"], fl["content"]))
+                if cur.fetchone():
+                    continue
+                cur.execute(
+                    "INSERT INTO future_letters(title, content, source_entry_id, open_date, opened_at) VALUES(%s,%s,%s,%s,%s)",
+                    (str(fl.get("title") or "写给未来的信")[:120], str(fl["content"])[:12000],
+                     entry_map.get(fl.get("sourceEntryId")), fl["openDate"], str(fl.get("openedAt") or "")),
+                )
     if (n_entries or prof.get("items")) and db.vector_ok() and config.ZHIPU_API_KEY:
         tasks.add_task(_backfill_embeddings, 60)
     return {"entries": n_entries, "pending": n_pending, "todos": n_todos, "moods": n_moods, "abstinence": n_abst}
+
+
+class QuickNoteCreate(BaseModel):
+    content: str
+    date: str = ""
+
+
+class QuickNotePatch(BaseModel):
+    content: str | None = None
+    mergedEntryId: int | None = None
+
+
+@app.get("/api/quick-notes", dependencies=[Depends(auth.require_login)])
+def list_quick_notes(limit: int = 100):
+    limit = max(1, min(300, limit))
+    with db.db() as conn:
+        with conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cur:
+            cur.execute("SELECT id, date, content, merged_entry_id, created_at FROM quick_notes ORDER BY id DESC LIMIT %s", (limit,))
+            return [db.quick_note_to_dict(r) for r in cur.fetchall()]
+
+
+@app.post("/api/quick-notes", dependencies=[Depends(auth.require_login)])
+def create_quick_note(body: QuickNoteCreate):
+    content = (body.content or "").strip()
+    if not content:
+        raise HTTPException(status_code=400, detail="随手记内容不能为空")
+    if len(content) > 2000:
+        raise HTTPException(status_code=400, detail="随手记最多 2000 字，长内容可直接写正式日记")
+    day = dates.valid_date((body.date or "").strip()) or dates.today()
+    with db.db() as conn:
+        with conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cur:
+            cur.execute(
+                "INSERT INTO quick_notes(date, content) VALUES(%s, %s) RETURNING id, date, content, merged_entry_id, created_at",
+                (day, content),
+            )
+            return db.quick_note_to_dict(cur.fetchone())
+
+
+@app.patch("/api/quick-notes/{qid}", dependencies=[Depends(auth.require_login)])
+def patch_quick_note(qid: int, body: QuickNotePatch):
+    with db.db() as conn:
+        with conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cur:
+            cur.execute("SELECT id, date, content, merged_entry_id, created_at FROM quick_notes WHERE id=%s", (qid,))
+            row = cur.fetchone()
+            if not row:
+                raise HTTPException(status_code=404, detail="随手记不存在")
+            new_content = row["content"] if body.content is None else body.content.strip()
+            if not new_content:
+                raise HTTPException(status_code=400, detail="随手记内容不能为空")
+            new_merged = row["merged_entry_id"] if body.mergedEntryId is None else body.mergedEntryId
+            cur.execute(
+                "UPDATE quick_notes SET content=%s, merged_entry_id=%s WHERE id=%s RETURNING id, date, content, merged_entry_id, created_at",
+                (new_content, new_merged, qid),
+            )
+            return db.quick_note_to_dict(cur.fetchone())
+
+
+@app.delete("/api/quick-notes/{qid}", dependencies=[Depends(auth.require_login)])
+def delete_quick_note(qid: int):
+    with db.db() as conn:
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM quick_notes WHERE id=%s", (qid,))
+            if cur.rowcount == 0:
+                raise HTTPException(status_code=404, detail="随手记不存在")
+    return {"ok": True}
+
+
+class HighlightCreate(BaseModel):
+    quote: str
+    entryId: int | None = None
+    entryDate: str = ""
+    note: str = ""
+
+
+class HighlightPatch(BaseModel):
+    note: str = ""
+
+
+@app.get("/api/highlights", dependencies=[Depends(auth.require_login)])
+def list_highlights(limit: int = 200):
+    limit = max(1, min(500, limit))
+    with db.db() as conn:
+        with conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cur:
+            cur.execute("SELECT id, entry_id, entry_date, quote, note, created_at FROM highlights ORDER BY id DESC LIMIT %s", (limit,))
+            return [db.highlight_to_dict(r) for r in cur.fetchall()]
+
+
+@app.post("/api/highlights", dependencies=[Depends(auth.require_login)])
+def create_highlight(body: HighlightCreate):
+    quote = (body.quote or "").strip()
+    if not quote:
+        raise HTTPException(status_code=400, detail="摘录句子不能为空")
+    quote = quote[:600]
+    note = (body.note or "").strip()[:500]
+    entry_date = (body.entryDate or "").strip()[:10]
+    with db.db() as conn:
+        with conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cur:
+            entry_id = body.entryId
+            if entry_id is not None:
+                cur.execute("SELECT id, date FROM entries WHERE id=%s", (entry_id,))
+                erow = cur.fetchone()
+                if erow:
+                    entry_date = entry_date or (erow["date"] or "")[:10]
+                else:
+                    entry_id = None
+            cur.execute(
+                "SELECT id, entry_id, entry_date, quote, note, created_at FROM highlights WHERE quote=%s AND entry_date=%s LIMIT 1",
+                (quote, entry_date),
+            )
+            existing = cur.fetchone()
+            if existing:
+                if note and note != (existing["note"] or ""):
+                    cur.execute(
+                        "UPDATE highlights SET note=%s WHERE id=%s RETURNING id, entry_id, entry_date, quote, note, created_at",
+                        (note, existing["id"]),
+                    )
+                    return db.highlight_to_dict(cur.fetchone())
+                return db.highlight_to_dict(existing)
+            cur.execute(
+                "INSERT INTO highlights(entry_id, entry_date, quote, note) VALUES(%s, %s, %s, %s)"
+                " RETURNING id, entry_id, entry_date, quote, note, created_at",
+                (entry_id, entry_date, quote, note),
+            )
+            return db.highlight_to_dict(cur.fetchone())
+
+
+@app.patch("/api/highlights/{hid}", dependencies=[Depends(auth.require_login)])
+def patch_highlight(hid: int, body: HighlightPatch):
+    note = (body.note or "").strip()[:500]
+    with db.db() as conn:
+        with conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cur:
+            cur.execute(
+                "UPDATE highlights SET note=%s WHERE id=%s RETURNING id, entry_id, entry_date, quote, note, created_at",
+                (note, hid),
+            )
+            row = cur.fetchone()
+            if not row:
+                raise HTTPException(status_code=404, detail="摘录不存在")
+            return db.highlight_to_dict(row)
+
+
+@app.delete("/api/highlights/{hid}", dependencies=[Depends(auth.require_login)])
+def delete_highlight(hid: int):
+    with db.db() as conn:
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM highlights WHERE id=%s", (hid,))
+            if cur.rowcount == 0:
+                raise HTTPException(status_code=404, detail="摘录不存在")
+    return {"ok": True}
+
+
+@app.get("/sw.js")
+def service_worker():
+    return FileResponse(os.path.join(STATIC, "sw.js"), media_type="application/javascript", headers={"Cache-Control": "no-cache"})
 
 
 app.mount("/", StaticFiles(directory=STATIC, html=True), name="static")

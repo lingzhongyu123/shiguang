@@ -14,6 +14,8 @@ var state = {
   profile: { sections: {}, updated: "" },
   moods: {}, calMonth: "", calEntryCounts: {}, selectedDate: "", selectedMonth: "",
   abstinence: { active: null, currentDays: 0, bestDays: 0, totalRelapses: 0, history: [] },
+  quickNotes: [], highlights: [],
+  futureLetters: [], chapters: [], parallelMoments: null,
   entriesPageSize: 60, entriesLoadedCount: 0, hasMoreEntries: false
 };
 var _streakPanel = ""; // "" | "start" | "reset"
@@ -196,7 +198,12 @@ function api(method, path, body, signal) {
 /* ---- 登录 ---- */
 function showLogin() {
   $("launch").hidden = true;
+  if (typeof setPureScenery === "function") setPureScenery(false);
   if (typeof setFocusWriter === "function") setFocusWriter(false);
+  if (typeof setOfflineMode === "function") setOfflineMode(false);
+  if (typeof showPrivacyCurtain === "function") showPrivacyCurtain(false);
+  if (typeof closeAppearanceDialog === "function") closeAppearanceDialog();
+  if (typeof closeCardActionSheet === "function") closeCardActionSheet();
   _authenticated = false;
   if (typeof showJournalView === "function") showJournalView();
   if (typeof closeAppMenu === "function") closeAppMenu();
@@ -205,6 +212,7 @@ function showLogin() {
   _editingEntry = null;
   clearTimelineFilter();
   clearBootCache();
+  if (typeof clearOfflineVault === "function") clearOfflineVault(false);
   $("app").hidden = true;
   $("navTabs").hidden = true;
   $("loginPane").hidden = false;
@@ -216,6 +224,8 @@ function showApp() {
   $("loginPane").hidden = true;
   $("app").hidden = false;
   $("navTabs").hidden = false;
+  if (typeof syncWriterChrome === "function") syncWriterChrome();
+  if (typeof updateNavIndicator === "function") setTimeout(function () { updateNavIndicator(true); }, 0);
 }
 $("btnLogin").onclick = function () {
   $("btnLogin").disabled = true;
@@ -233,133 +243,83 @@ $("pwd").addEventListener("keydown", function (e) {
 });
 $("btnLogout").onclick = function () {
   clearLastAsk();
+  if (typeof clearOfflineVault === "function") clearOfflineVault(true);
   showLogin();
   api("POST", "/api/logout").then(function () { location.reload(); })
     .catch(function () { $("loginErr").textContent = "退出请求未完成，请检查网络。"; $("loginErr").hidden = false; });
 };
 
+var SCENERY_LIST = [
+  { file: "huangshan", name: "黄山", author: "Chi King", license: "CC BY 2.0", source: "Huangshan_pic_4.jpg", topTone: "mid", tone: "dark", cat: "mountain" },
+  { file: "zhangjiajie", name: "张家界", author: "Raki_Man", license: "CC BY 3.0", source: "Zhangjiajie_landscape_-_panoramio.jpg", topTone: "bright", tone: "dark", cat: "mountain" },
+  { file: "grand-teton", name: "大提顿国家公园", author: "The People's Internet", license: "CC0 1.0", source: "Grand_Teton_National_Park_Mountains.jpg", topTone: "bright", tone: "dark", cat: "snow" },
+  { file: "paradise-valley", name: "天堂谷瀑布（1916）", author: "Mary Vaux Walcott", license: "National Geographic Image Collection", source: "Mary_Vaux_Walcott_-_A_stepped_waterfall_with_Mount_Temple_and_Mount_Hungabee.jpg", topTone: "bright", tone: "dark", cat: "snow" },
+  { file: "li-river", name: "桂林漓江", author: "xiquinhosilva", license: "CC BY 2.0", source: "Guilin_Li_River.jpg", topTone: "dark", tone: "dark", cat: "lake" },
+  { file: "five-flower-lake", name: "九寨沟五花海", author: "chensiyuan", license: "CC BY-SA 4.0", source: "1_jiuzhaigou_valley_national_park_wu_hua_hai.jpg", topTone: "mid", tone: "dark", cat: "lake" },
+  { file: "everest", name: "珠穆朗玛峰北坡", author: "Luca Galuzzi", license: "CC BY-SA 2.5", source: "Everest_North_Face_toward_Base_Camp_Tibet_Luca_Galuzzi_2006.jpg", topTone: "dark", tone: "dark", cat: "snow" },
+  { file: "yosemite", name: "优胜美地山谷", author: "Ted Wakabayashi", license: "公有领域", source: "Tunnel_view,_Yosemite.jpg", topTone: "dark", tone: "dark", cat: "forest" },
+  { file: "moraine-lake", name: "加拿大梦莲湖", author: "Mike Boehmer", license: "CC BY 2.0", source: "Moraine_Lake.jpg", topTone: "mid", tone: "dark", cat: "lake" },
+  { file: "dolomites", name: "多洛米蒂山脉", author: "BobTanGo", license: "CC BY 4.0", source: "The_Dolomites_from_Seceda.jpg", topTone: "bright", tone: "dark", cat: "mountain" },
+  { file: "qinghai-lake", name: "青海湖", author: "Jonashtand", license: "CC BY-SA 4.0", source: "202606_Qinghai_Lake_01.jpg", topTone: "mid", tone: "light", cat: "lake" },
+  { file: "zhangye-danxia", name: "张掖七彩丹霞", author: "Terry Wu", license: "CC BY-SA 2.0", source: "Colourful_mountains_of_the_Zhangye_National_Geopark.jpg", topTone: "mid", tone: "dark", cat: "mountain" },
+  { file: "nam-tso", name: "西藏纳木错", author: "Ines Yeh", license: "CC BY 2.0", source: "Nam_Tso_Lake,_Tibet.jpg", topTone: "bright", tone: "dark", cat: "lake" },
+  { file: "kirkjufell", name: "冰岛教会山", author: "Jakub Hałun", license: "CC BY 4.0", source: "Kirkjufell,_Iceland,_20240714_1631_0710.jpg", topTone: "bright", tone: "light", cat: "mountain" },
+  { file: "bromo", name: "印尼布罗莫火山日出", author: "Thomas Fuhrmann", license: "CC BY-SA 4.0", source: "Gunung_Bromo_sunrise_-_Indonesia.jpg", topTone: "dark", tone: "dark", cat: "mountain" },
+  { file: "cuernos", name: "智利百内角峰", author: "Diego Delso", license: "CC BY-SA 3.0", source: "Cuernos_del_Paine,_Parque_Nacional_Torres_del_Paine,_Chile1.jpg", topTone: "mid", tone: "dark", cat: "snow" },
+  { file: "west-lake", name: "杭州西湖", author: "Jakub Hałun", license: "CC BY-SA 3.0", source: "20090524_Hangzhou_West_Lake_7531.jpg", topTone: "bright", tone: "light", cat: "lake" },
+  { file: "erhai", name: "大理洱海", author: "Ngguls", license: "CC BY-SA 4.0", source: "20260223_Erhai_Park_in_Dali,_Yunnan.jpg", topTone: "bright", tone: "dark", cat: "lake" },
+  { file: "tian-shan", name: "天山天池", author: "Tomskyhaha", license: "CC BY-SA 4.0", source: "A_tour_in_Tian_Mountain_Heavenly_Lake_Scenic_Area_20.jpg", topTone: "dark", tone: "dark", cat: "lake" },
+  { file: "yading", name: "稻城亚丁雪山", author: "Toni Wöhrl & Sang Cai", license: "CC BY-SA 4.0", source: "Sacred_mountain_Xiannairi_Yading_Biosphere_Reserve.jpg", topTone: "dark", tone: "dark", cat: "snow" },
+  { file: "mt-fuji", name: "河口湖富士山", author: "Midori", license: "CC BY 3.0", source: "Lake_Kawaguchiko_Sakura_Mount_Fuji_4.JPG", topTone: "mid", tone: "light", cat: "snow" },
+  { file: "lake-louise", name: "加拿大露易丝湖", author: "Chensiyuan", license: "CC BY-SA 4.0", source: "1_lake_louise_pano_2019.jpg", topTone: "mid", tone: "dark", cat: "lake" },
+  { file: "matterhorn", name: "瑞士马特洪峰", author: "Jean Schmitt", license: "CC BY-SA 4.0", source: "Milky_way_over_the_Stellisee_and_view_of_the_Matterhorn.jpg", topTone: "dark", tone: "dark", cat: "snow" },
+  { file: "milford-sound", name: "新西兰米尔福德峡湾", author: "Krzysztof Golik", license: "CC BY-SA 4.0", source: "Milford_Sound_in_Fiordland_National_Park_04.jpg", topTone: "mid", tone: "dark", cat: "lake" },
+  { file: "meili", name: "云南梅里雪山", author: "Xuhaoqing995", license: "CC BY-SA 4.0", source: "卡瓦格博_南坡_2016.10.18.jpg", topTone: "dark", tone: "dark", cat: "snow" },
+  { file: "sayram", name: "新疆赛里木湖", author: "CatOnMars", license: "CC BY 4.0", source: "DJI_-_Lake_Sayram_-_Lake_&_Island_Drone_View.jpg", topTone: "mid", tone: "dark", cat: "lake" },
+  { file: "changbai", name: "长白山天池", author: "Acasis", license: "CC BY-SA 3.0", source: "Changbai-Gebirge.jpg", topTone: "bright", tone: "light", cat: "lake" },
+  { file: "lofoten", name: "挪威罗弗敦群岛", author: "Simo Räsänen", license: "CC BY-SA 3.0", source: "Boat_dock_in_Reine,_Lofoten,_Norway,_2015_September.jpg", topTone: "mid", tone: "dark", cat: "lake" },
+  { file: "grand-canyon", name: "美国大峡谷", author: "Dietmar Rabich", license: "CC BY-SA 4.0", source: "Grand_Canyon_(Arizona,_USA),_South_Rim_nahe_Tusayan_--_2012_--_6040.jpg", topTone: "mid", tone: "dark", cat: "forest" },
+  { file: "skye", name: "苏格兰天空岛", author: "Clem_nat", license: "CC BY-SA 4.0", source: "Old_Man_Of_Storr.jpg", topTone: "bright", tone: "light", cat: "mountain" },
+  { file: "hallstatt", name: "奥地利哈尔施塔特湖", author: "chensiyuan", license: "CC BY-SA 4.0", source: "1_hallstatt_austria.jpg", topTone: "mid", tone: "dark", cat: "lake" },
+  { file: "aurora", name: "挪威极光", author: "Francesco Russo", license: "CC BY 3.0", source: "Aurora_(140959963).jpeg", topTone: "dark", tone: "dark", cat: "mountain" },
+  { file: "lugu-lake", name: "云南泸沽湖", author: "Rod Waddington", license: "CC BY-SA 2.0", source: "Lake_Lugu,_Yunnan_-_44579786302.jpg", topTone: "mid", tone: "dark", cat: "lake" },
+  { file: "siguniang", name: "四川四姑娘山", author: "Johannes Böckh", license: "CC BY-SA 3.0", source: "Mount_Siguniang_2.jpg", topTone: "mid", tone: "dark", cat: "snow" },
+  { file: "lake-bled", name: "斯洛文尼亚布莱德湖", author: "Krzysztof Golik", license: "CC BY-SA 4.0", source: "Bled_Castle_(1).jpg", topTone: "mid", tone: "dark", cat: "lake" },
+  { file: "lauterbrunnen", name: "瑞士劳特布龙嫩雪谷", author: "Keith Halstead", license: "CC BY-SA 3.0", source: "Lauterbrunnen-valley.jpg", topTone: "mid", tone: "light", cat: "snow" },
+  { file: "plitvice", name: "克罗地亚十六湖瀑布", author: "Tesla Delacroix", license: "CC BY-SA 4.0", source: "Plitvice_Lakes1.jpg", topTone: "dark", tone: "dark", cat: "forest" },
+  { file: "geiranger", name: "挪威盖朗厄尔峡湾", author: "Diego Delso", license: "CC BY-SA 4.0", source: "Fiordo_de_Geiranger_desde_Flydalsjuvet,_Noruega,_2019-09-07,_DD_59.jpg", topTone: "mid", tone: "dark", cat: "lake" },
+  { file: "crater-lake", name: "美国火山口湖", author: "John Manard", license: "CC BY-SA 2.0", source: "Crater_Lake_National_Park_(2023).jpg", topTone: "mid", tone: "dark", cat: "lake" },
+  { file: "machu-picchu", name: "秘鲁马丘比丘", author: "Draceane", license: "CC BY-SA 4.0", source: "Machu_Picchu,_2023_(012).jpg", topTone: "mid", tone: "dark", cat: "forest" },
+  { file: "monument-valley", name: "美国纪念碑谷", author: "King of Hearts", license: "CC BY-SA 4.0", source: "Forrest_Gump_Point_Monument_Valley_November_2018_001.jpg", topTone: "bright", tone: "dark", cat: "forest" },
+  { file: "wugong-mountain", name: "江西武功山云海", author: "Leeinm", license: "CC BY 4.0", source: "武功山的云海.jpg", topTone: "mid", tone: "dark", cat: "mountain" },
+  { file: "arashiyama-bamboo", name: "京都岚山竹林", author: "Bjørn Christian Tørrissen", license: "CC BY-SA 4.0", source: "Arashiyama-Bamboo-Grove-Sunset.jpg", topTone: "mid", tone: "dark", cat: "forest" },
+  { file: "kanas-lake", name: "新疆喀纳斯湖", author: "Muye Ma", license: "CC0", source: "Kanas Lake, Altay, China (Unsplash).jpg", topTone: "dark", tone: "dark", cat: "lake" },
+  { file: "patagonia-fitzroy", name: "巴塔哥尼亚菲茨罗伊峰", author: "Masa Sakano", license: "CC BY-SA 2.0", source: "Mount Fitz Roy at Sunset.jpg", topTone: "dark", tone: "dark", cat: "snow" },
+  { file: "swiss-alps-ridge", name: "科西嘉红岩峰", author: "Myrabella", license: "CC BY-SA 3.0", source: "01 Calanche Piana.jpg", topTone: "mid", tone: "dark", cat: "mountain" },
+  { file: "alpine-dawn-peak", name: "塔恩大峡谷", author: "Myrabella", license: "CC BY-SA 3.0", source: "01 Gorges du Tarn Roc des Hourtous.jpg", topTone: "bright", tone: "dark", cat: "mountain" },
+  { file: "misty-pine-forest", name: "晨雾林间光影", author: "Jacek Halicki", license: "CC BY-SA 4.0", source: "2014 Park w Kłodzku.jpg", topTone: "dark", tone: "dark", cat: "forest" },
+  { file: "autumn-woodland", name: "喀尔巴阡秋林云海", author: "Rbrechko", license: "CC BY-SA 4.0", source: "21-224-5054 NNP Synevyr RB 18.jpg", topTone: "bright", tone: "light", cat: "forest" },
+  { file: "emerald-woods", name: "远山秋色红叶", author: "Ermell", license: "CC BY-SA 4.0", source: "Ansberg Blickrichtung Süden 120324.jpg", topTone: "mid", tone: "dark", cat: "forest" },
+  { file: "mirror-alpine-lake", name: "瑞士锡尔斯雪山镜湖", author: "Hansueli Krapf", license: "CC BY-SA 3.0", source: "2011-08-01 10-31-42 Switzerland Segl-Maria.jpg", topTone: "mid", tone: "dark", cat: "lake" },
+  { file: "twilight-lake", name: "晨雾静湖", author: "Jacek Halicki", license: "CC BY-SA 3.0", source: "2014 Paczków, staw.jpg", topTone: "bright", tone: "dark", cat: "lake" },
+  { file: "waterfall-valley", name: "尼亚加拉冬日冰瀑", author: "The Cosmonaut", license: "CC BY-SA 2.5 ca", source: "American and Bridal Veil Falls winter.jpg", topTone: "mid", tone: "light", cat: "snow" },
+  { file: "snowy-ridge", name: "阿拉斯加雪原极光", author: "USAF", license: "公有领域", source: "Aurora borealis over Eielson Air Force Base, Alaska.jpg", topTone: "mid", tone: "dark", cat: "snow" }
+];
+
 function setScenery() {
-  var scenes = [
-    { file: "huangshan", name: "黄山", author: "Chi King", license: "CC BY 2.0", source: "Huangshan_pic_4.jpg" },
-    { file: "zhangjiajie", name: "张家界", author: "Raki_Man", license: "CC BY 3.0", source: "Zhangjiajie_landscape_-_panoramio.jpg" },
-    { file: "grand-teton", name: "大提顿国家公园", author: "The People's Internet", license: "CC0 1.0", source: "Grand_Teton_National_Park_Mountains.jpg" },
-    { file: "paradise-valley", name: "天堂谷瀑布（1916）", author: "Mary Vaux Walcott", license: "National Geographic Image Collection", source: "Mary_Vaux_Walcott_-_A_stepped_waterfall_with_Mount_Temple_and_Mount_Hungabee.jpg" },
-    { file: "li-river", name: "桂林漓江", author: "xiquinhosilva", license: "CC BY 2.0", source: "Guilin_Li_River.jpg" },
-    { file: "five-flower-lake", name: "九寨沟五花海", author: "chensiyuan", license: "CC BY-SA 4.0", source: "1_jiuzhaigou_valley_national_park_wu_hua_hai.jpg" },
-    { file: "everest", name: "珠穆朗玛峰北坡", author: "Luca Galuzzi", license: "CC BY-SA 2.5", source: "Everest_North_Face_toward_Base_Camp_Tibet_Luca_Galuzzi_2006.jpg" },
-    { file: "yosemite", name: "优胜美地山谷", author: "Ted Wakabayashi", license: "公有领域", source: "Tunnel_view,_Yosemite.jpg" },
-    { file: "moraine-lake", name: "加拿大梦莲湖", author: "Mike Boehmer", license: "CC BY 2.0", source: "Moraine_Lake.jpg" },
-    { file: "dolomites", name: "多洛米蒂山脉", author: "BobTanGo", license: "CC BY 4.0", source: "The_Dolomites_from_Seceda.jpg" },
-    { file: "qinghai-lake", name: "青海湖", author: "Jonashtand", license: "CC BY-SA 4.0", source: "202606_Qinghai_Lake_01.jpg" },
-    { file: "zhangye-danxia", name: "张掖七彩丹霞", author: "Terry Wu", license: "CC BY-SA 2.0", source: "Colourful_mountains_of_the_Zhangye_National_Geopark.jpg" },
-    { file: "nam-tso", name: "西藏纳木错", author: "Ines Yeh", license: "CC BY 2.0", source: "Nam_Tso_Lake,_Tibet.jpg" },
-    { file: "kirkjufell", name: "冰岛教会山", author: "Jakub Hałun", license: "CC BY 4.0", source: "Kirkjufell,_Iceland,_20240714_1631_0710.jpg" },
-    { file: "bromo", name: "印尼布罗莫火山日出", author: "Thomas Fuhrmann", license: "CC BY-SA 4.0", source: "Gunung_Bromo_sunrise_-_Indonesia.jpg" },
-    { file: "cuernos", name: "智利百内角峰", author: "Diego Delso", license: "CC BY-SA 3.0", source: "Cuernos_del_Paine,_Parque_Nacional_Torres_del_Paine,_Chile1.jpg" },
-    { file: "west-lake", name: "杭州西湖", author: "Jakub Hałun", license: "CC BY-SA 3.0", source: "20090524_Hangzhou_West_Lake_7531.jpg" },
-    { file: "erhai", name: "大理洱海", author: "Ngguls", license: "CC BY-SA 4.0", source: "20260223_Erhai_Park_in_Dali,_Yunnan.jpg" },
-    { file: "tian-shan", name: "天山天池", author: "Tomskyhaha", license: "CC BY-SA 4.0", source: "A_tour_in_Tian_Mountain_Heavenly_Lake_Scenic_Area_20.jpg" },
-    { file: "yading", name: "稻城亚丁雪山", author: "Toni Wöhrl & Sang Cai", license: "CC BY-SA 4.0", source: "Sacred_mountain_Xiannairi_Yading_Biosphere_Reserve.jpg" },
-    { file: "mt-fuji", name: "河口湖富士山", author: "Midori", license: "CC BY 3.0", source: "Lake_Kawaguchiko_Sakura_Mount_Fuji_4.JPG" },
-    { file: "lake-louise", name: "加拿大露易丝湖", author: "Chensiyuan", license: "CC BY-SA 4.0", source: "1_lake_louise_pano_2019.jpg" },
-    { file: "matterhorn", name: "瑞士马特洪峰", author: "Jean Schmitt", license: "CC BY-SA 4.0", source: "Milky_way_over_the_Stellisee_and_view_of_the_Matterhorn.jpg" },
-    { file: "milford-sound", name: "新西兰米尔福德峡湾", author: "Krzysztof Golik", license: "CC BY-SA 4.0", source: "Milford_Sound_in_Fiordland_National_Park_04.jpg" },
-    { file: "meili", name: "云南梅里雪山", author: "Xuhaoqing995", license: "CC BY-SA 4.0", source: "卡瓦格博_南坡_2016.10.18.jpg" },
-    { file: "sayram", name: "新疆赛里木湖", author: "CatOnMars", license: "CC BY 4.0", source: "DJI_-_Lake_Sayram_-_Lake_&_Island_Drone_View.jpg" },
-    { file: "changbai", name: "长白山天池", author: "Acasis", license: "CC BY-SA 3.0", source: "Changbai-Gebirge.jpg" },
-    { file: "lofoten", name: "挪威罗弗敦群岛", author: "Simo Räsänen", license: "CC BY-SA 3.0", source: "Boat_dock_in_Reine,_Lofoten,_Norway,_2015_September.jpg" },
-    { file: "grand-canyon", name: "美国大峡谷", author: "Dietmar Rabich", license: "CC BY-SA 4.0", source: "Grand_Canyon_(Arizona,_USA),_South_Rim_nahe_Tusayan_--_2012_--_6040.jpg" },
-    { file: "skye", name: "苏格兰天空岛", author: "Clem_nat", license: "CC BY-SA 4.0", source: "Old_Man_Of_Storr.jpg" },
-    { file: "hallstatt", name: "奥地利哈尔施塔特湖", author: "chensiyuan", license: "CC BY-SA 4.0", source: "1_hallstatt_austria.jpg" },
-    { file: "aurora", name: "挪威极光", author: "Francesco Russo", license: "CC BY 3.0", source: "Aurora_(140959963).jpeg" },
-    { file: "lugu-lake", name: "云南泸沽湖", author: "Rod Waddington", license: "CC BY-SA 2.0", source: "Lake_Lugu,_Yunnan_-_44579786302.jpg" },
-    { file: "siguniang", name: "四川四姑娘山", author: "Johannes Böckh", license: "CC BY-SA 3.0", source: "Mount_Siguniang_2.jpg" },
-    { file: "lake-bled", name: "斯洛文尼亚布莱德湖", author: "Krzysztof Golik", license: "CC BY-SA 4.0", source: "Bled_Castle_(1).jpg" },
-    { file: "lauterbrunnen", name: "瑞士劳特布龙嫩雪谷", author: "Keith Halstead", license: "CC BY-SA 3.0", source: "Lauterbrunnen-valley.jpg" },
-    { file: "plitvice", name: "克罗地亚十六湖瀑布", author: "Tesla Delacroix", license: "CC BY-SA 4.0", source: "Plitvice_Lakes1.jpg" },
-    { file: "geiranger", name: "挪威盖朗厄尔峡湾", author: "Diego Delso", license: "CC BY-SA 4.0", source: "Fiordo_de_Geiranger_desde_Flydalsjuvet,_Noruega,_2019-09-07,_DD_59.jpg" },
-    { file: "crater-lake", name: "美国火山口湖", author: "John Manard", license: "CC BY-SA 2.0", source: "Crater_Lake_National_Park_(2023).jpg" },
-    { file: "machu-picchu", name: "秘鲁马丘比丘", author: "Draceane", license: "CC BY-SA 4.0", source: "Machu_Picchu,_2023_(012).jpg" },
-    { file: "monument-valley", name: "美国纪念碑谷", author: "King of Hearts", license: "CC BY-SA 4.0", source: "Forrest_Gump_Point_Monument_Valley_November_2018_001.jpg" }
-  ];
-  var seen = [];
-  try {
-    var saved = JSON.parse(localStorage.getItem("sg_scenery_seen"));
-    if (Array.isArray(saved)) seen = saved;
-  } catch (e) {}
-  var button = $("btnScenery");
-  var preloaded = null;
-
-  function pickNextChoice(excludeFile) {
-    var pool = scenes.filter(function (scene) { return !seen.includes(scene.file) && scene.file !== excludeFile; });
-    var newRound = !pool.length;
-    if (newRound) {
-      var last = excludeFile || seen[seen.length - 1];
-      pool = scenes.filter(function (scene) { return scene.file !== last; });
-    }
-    if (!pool.length) return { scene: scenes[0], newRound: newRound };
-    return { scene: pool[Math.floor(Math.random() * pool.length)], newRound: newRound };
-  }
-
-  function preloadNext(currentFile) {
-    preloaded = null;
-    var next = pickNextChoice(currentFile);
-    if (!next || !next.scene) return;
-    var img = new Image();
-    img.onload = function () { preloaded = { scene: next.scene, newRound: next.newRound, url: "/scenery/" + next.scene.file + ".webp" }; };
-    img.src = "/scenery/" + next.scene.file + ".webp";
-  }
-
-  function applyScene(scene, url, newRound) {
-    document.body.style.setProperty("--scenery", 'url("' + url + '")');
-    $("app").classList.add("with-scenery");
-    var credit = $("sceneryCredit");
-    credit.textContent = [scene.name, scene.author, scene.license].join(" · ");
-    credit.href = "https://commons.wikimedia.org/wiki/File:" + encodeURIComponent(scene.source);
-    credit.title = "原图及许可 · 网页版已缩放并裁切显示";
-    credit.hidden = false;
-    if (newRound) seen = [];
-    if (!seen.includes(scene.file)) seen.push(scene.file);
-    try { localStorage.setItem("sg_scenery_seen", JSON.stringify(seen)); } catch (e) {}
-    button.disabled = false;
-    setTimeout(function () { preloadNext(scene.file); }, 1200);
-  }
-
-  function change(manual) {
-    if (button.disabled) return;
-    button.disabled = true;
-    if (preloaded && preloaded.scene) {
-      var ready = preloaded;
-      preloaded = null;
-      applyScene(ready.scene, ready.url, ready.newRound);
-      return;
-    }
-    var choices = scenes.filter(function (scene) { return !seen.includes(scene.file); });
-    var newRound = !choices.length;
-    if (newRound) {
-      var last = seen[seen.length - 1];
-      choices = scenes.filter(function (scene) { return scene.file !== last; });
-    }
-    function load(attempt) {
-      var scene = choices.splice(Math.floor(Math.random() * choices.length), 1)[0];
-      var url = "/scenery/" + scene.file + ".webp";
-      var image = new Image();
-      image.onload = function () { applyScene(scene, url, newRound); };
-      image.onerror = function () {
-        if (attempt === 1 && choices.length) return load(2);
-        button.disabled = false;
-        if (manual) toast("风景暂时加载失败，可以再试一次");
-      };
-      image.src = url;
-    }
-    load(1);
-  }
-  button.onclick = function () { change(true); };
-  change(false);
+  if (typeof initSceneryEngine === "function") initSceneryEngine();
 }
-if (typeof Image !== "undefined") setScenery();
 
 /* ---- 历史回顾 ---- */
+function daysAgoFromToday(dateStr) {
+  var m = /^(\d{4})-(\d{1,2})-(\d{1,2})/.exec(dateStr || "");
+  if (!m) return null;
+  var now = new Date();
+  var a = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  var b = new Date(+m[1], +m[2] - 1, +m[3]).getTime();
+  return Math.round((a - b) / 86400000);
+}
+
 function renderRevisitCard(entry, another, previous) {
   $("revisitCard").hidden = !entry;
   if (!entry) return;
@@ -367,6 +327,11 @@ function renderRevisitCard(entry, another, previous) {
   var parts = splitJournalTitle(entry.excerpt);
   var excerpt = bodyForCopy(parts.body) || parts.title;
   $("revisitDate").textContent = entry.date;
+  var ago = $("revisitAgo");
+  if (ago) {
+    var diff = daysAgoFromToday(entry.date);
+    ago.textContent = diff === null ? "" : (diff > 0 ? " · " + diff + " 天前" : (diff === 0 ? " · 今天" : ""));
+  }
   var summary = mdText(entry.summary).trim();
   $("revisitExcerpt").textContent = summary || (excerpt.length > 170 ? excerpt.slice(0, 170) + "…" : excerpt);
   $("btnRevisitOpen").dataset.source = entry.id;
@@ -418,6 +383,11 @@ function applyBootstrap(data, reqLimit) {
     Object.keys(cm).forEach(function (k) { state.moods[k] = cm[k]; });
   }
   if (data.abstinence) state.abstinence = data.abstinence;
+  if (Array.isArray(data.quickNotes)) state.quickNotes = data.quickNotes;
+  if (Array.isArray(data.highlights)) state.highlights = data.highlights;
+  if (Array.isArray(data.futureLetters)) state.futureLetters = data.futureLetters;
+  if (Array.isArray(data.chapters)) state.chapters = data.chapters;
+  if (data.parallelMoments) state.parallelMoments = data.parallelMoments;
   if (Array.isArray(data.chats)) {
     _chatThreads = data.chats;
     renderChatThreadSelect();
@@ -431,6 +401,10 @@ function applyBootstrap(data, reqLimit) {
   renderProfile();
   renderEvents();
   renderAbstinence();
+  if (typeof renderQuickNotes === "function") renderQuickNotes();
+  if (typeof renderHighlights === "function") renderHighlights();
+  if (typeof renderParallelMoments === "function") renderParallelMoments();
+  if (typeof renderFutureLettersUI === "function") renderFutureLettersUI();
 
   if (_scopeEntries && !_filterLoading) {
     loadTimelineScope(state.selectedDate ? "date" : "month", state.selectedDate || state.selectedMonth, true);
@@ -462,18 +436,38 @@ function refreshAll() {
     .then(function (data) {
       if (request !== _bootstrapRequest) return;
       if (!data || !Array.isArray(data.entries)) throw new Error("启动数据不完整");
+      if (typeof setOfflineMode === "function") setOfflineMode(false);
       applyBootstrap(data, reqLimit);
+      if (typeof saveOfflineVault === "function") saveOfflineVault(data);
       if (!_authenticated) {
         recoverSession();
         restoreLastAsk();
         showApp();
         _sharedBeforeLogin.splice(0).forEach(window.__sgIncomingShare);
       }
+      if (typeof loadOfflineOutbox === "function") {
+        loadOfflineOutbox().then(function () {
+          if (typeof flushOfflineOutbox === "function") flushOfflineOutbox(false);
+        });
+      }
     }).catch(function (err) {
       if (request !== _bootstrapRequest || err.message === "未登录") return;
       if (_authenticated) {
-        toast("刷新失败，请检查网络后重试。");
+        if (typeof isLikelyNetworkError === "function" && isLikelyNetworkError(err) && typeof setOfflineMode === "function") {
+          setOfflineMode(true);
+          toast("当前离线，继续浏览本机缓存");
+        } else {
+          toast("刷新失败，请检查网络后重试。");
+        }
         return;
+      }
+      if (typeof tryBootFromOfflineVault === "function" && typeof isLikelyNetworkError === "function" && isLikelyNetworkError(err)) {
+        return tryBootFromOfflineVault().then(function (ok) {
+          if (ok) return;
+          showLogin();
+          $("loginErr").hidden = false;
+          $("loginErr").textContent = "连接暂时不可用，草稿保留。请稍后重试。";
+        });
       }
       showLogin();
       $("loginErr").hidden = false;
@@ -535,22 +529,36 @@ function loadMoreEntries() {
 
 /* ---- 页签 ---- */
 function switchPane(name) {
+  var prevPane = document.body && document.body.dataset ? document.body.dataset.pane : "";
+  if (prevPane && prevPane !== name && typeof rememberPaneScroll === "function") {
+    rememberPaneScroll(prevPane);
+  }
+  if (typeof setPureScenery === "function") setPureScenery(false);
   if (typeof setFocusWriter === "function") setFocusWriter(false);
   setReadingMode(false);
   if (typeof showJournalView === "function") showJournalView();
   if (typeof updateAppShell === "function") updateAppShell(name);
+  if (name !== "record" && typeof pushBackSentinel === "function") pushBackSentinel();
+  if (typeof sgHaptic === "function") sgHaptic(6);
   document.querySelectorAll("nav.tabs button").forEach(function (button) {
     var active = button.dataset.pane === name;
     button.classList.toggle("active", active);
     if (active) button.setAttribute("aria-current", "page");
     else button.removeAttribute("aria-current");
   });
+  if (typeof updateNavIndicator === "function") updateNavIndicator(false);
   ["record", "log", "chat", "mem", "profile"].forEach(function (id) {
     var pane = $("pane-" + id);
     if (pane) pane.hidden = id !== name;
   });
-  window.scrollTo(0, 0);
-  if (name === "chat") scrollChatToBottom();
+  if (name === "chat") {
+    window.scrollTo(0, 0);
+    scrollChatToBottom();
+  } else if (typeof restorePaneScroll === "function") {
+    restorePaneScroll(name);
+  } else {
+    window.scrollTo(0, 0);
+  }
   // 重触发切入动画(切 tab 时轻滑入,不是硬切)
   var p = $("pane-" + name);
   p.style.animation = "none";
@@ -566,8 +574,25 @@ function greet() {
   var now = new Date();
   var wd = ["日", "一", "二", "三", "四", "五", "六"][now.getDay()];
   var h = now.getHours();
-  var g = h < 5 ? "夜深了" : h < 11 ? "早上好" : h < 14 ? "中午好" : h < 18 ? "下午好" : "晚上好";
-  $("greet").innerHTML = g + "，今天是 <b>" + (now.getMonth() + 1) + "月" + now.getDate() + "日 星期" + wd + "</b>";
+  var daySeed = now.getFullYear() * 366 + now.getMonth() * 31 + now.getDate();
+  var lead;
+  if (h < 5 || h >= 22) {
+    var late = ["夜深了，慢慢说，我在听", "夜深了"];
+    lead = late[daySeed % late.length];
+  } else if (h < 9) {
+    var early = ["早安，新的一天开始了", "早上好"];
+    lead = early[daySeed % early.length];
+  } else if (h < 12) {
+    lead = "上午好";
+  } else if (h < 14) {
+    lead = "中午好";
+  } else if (h < 18) {
+    lead = "下午好";
+  } else {
+    var dusk = ["傍晚好，今天有什么值得留下的瞬间？", "晚上好"];
+    lead = dusk[daySeed % dusk.length];
+  }
+  $("greet").innerHTML = lead + " · <b>" + (now.getMonth() + 1) + "月" + now.getDate() + "日 星期" + wd + "</b>";
 }
 /* 任务轮询:提交与页面重开后的恢复共用。
    btn 传 null 表示后台恢复(不锁按钮)。
@@ -621,11 +646,14 @@ function pollJob(jid, btn) {
       btn.disabled = false;
       btn.textContent = "提交并处理";
     }
+    if (typeof syncWriterSubmitState === "function") syncWriterSubmitState(false);
     $("procHint").textContent = DEFAULT_HINT;
+    $("procHint").hidden = true;
     refreshJobs();
     if (job && job.status === "missing") {
       toast("任务记录已不存在(可能恢复过备份),无法续接");
     } else if (job && job.status === "done") {
+      if (typeof markPendingMergedJots === "function") markPendingMergedJots(job.entryId);
       clearTimelineFilter();
       renderCalendar();
       _jumpToNew = job.entryId || true;
@@ -664,6 +692,7 @@ function pollJob(jid, btn) {
         errs = 0;
         var stages = { embedding: "正在检索相关记忆…", generating: "GLM 正在整理与提炼…", saving: "正在归档…" };
         var sec = Math.round((Date.now() - t0) / 1000);
+        $("procHint").hidden = false;
         $("procHint").textContent = (btn ? "" : "后台任务:") + (stages[job.stage] || "排队/处理中…") + "(" + sec + "s)";
         var sk = $("pendStage");
         if (sk && _pendingNew) sk.textContent = (stages[job.stage] || "排队/处理中…") + "(" + sec + "s)";
@@ -705,8 +734,10 @@ function saveDraft() {
     if (status) status.textContent = $("inRaw").value ? Array.from($("inRaw").value).length + " 字 · 草稿已存本机" : "";
   } catch (e) {
     $("procHint").textContent = "浏览器无法保存草稿，请提交并确认原文已保存后再离开。";
+    $("procHint").hidden = false;
     if (status) status.textContent = "本机未保存，请先复制文字";
   }
+  if (typeof syncWriterChrome === "function") syncWriterChrome();
 }
 $("inRaw").addEventListener("input", saveDraft);
 $("inMode").addEventListener("change", function () { updateModeHint(); saveDraft(); });
@@ -718,12 +749,13 @@ function restoreDraft() {
     var meta = JSON.parse(localStorage.getItem("sg_draft_meta") || "null");
     if (meta && d) { $("inMode").value = meta.mode || ""; $("inDate").value = meta.date || todayKey(); updateModeHint(); }
   } catch (e) {}
+  if (typeof syncWriterChrome === "function") syncWriterChrome();
 }
 
 $("btnProcess").onclick = function () {
   var raw = $("inRaw").value; // Preserve the exact original, including whitespace.
   var mode = $("inMode").value;
-  if (!raw.trim() && ["/周总结", "/月总结", "/查看画像"].indexOf(mode) < 0) { toast("这个模式需要口述内容"); return; }
+  if (!raw.trim() && ["/周总结", "/月总结", "/查看画像"].indexOf(mode) < 0) { toast("写下或口述一点内容再保存吧"); return; }
   if (!raw && !state.entries.length &&
       (mode === "/周总结" || mode === "/月总结" || mode === "/查看画像")) {
     toast("还没有归档日志,先记录几条再总结"); return;
@@ -731,6 +763,8 @@ $("btnProcess").onclick = function () {
   var btn = $("btnProcess");
   btn.disabled = true;
   btn.innerHTML = '<span class="spin"></span>正在整理…';
+  if (typeof syncWriterSubmitState === "function") syncWriterSubmitState(true);
+  $("procHint").hidden = false;
   $("procHint").textContent = "正在保存原文，请先别关闭页面…";
   var payload = {raw: raw, mode: mode, date: $("inDate").value || todayKey()};
   try {
@@ -740,19 +774,55 @@ $("btnProcess").onclick = function () {
     localStorage.setItem("sg_submission", JSON.stringify(payload));
   } catch (e) { payload.request_id = newSubmissionId(); }
   saveDraft();
+  function finishOfflineSave() {
+    if ($("inRaw").value === raw) { $("inRaw").value = ""; saveDraft(); }
+    try { localStorage.removeItem("sg_submission"); } catch (err) {}
+    try { localStorage.removeItem("sg_draft_cursor"); } catch (err) {}
+    if (typeof showPasteTitleBanner === "function") showPasteTitleBanner(null);
+    btn.disabled = false;
+    btn.textContent = "提交并处理";
+    if (typeof syncWriterSubmitState === "function") syncWriterSubmitState(false);
+    $("procHint").hidden = false;
+    $("procHint").textContent = "✓ 已保存到本机离线队列，联网后自动同步（可继续写下一篇）。";
+    var wasWriting = document.body.classList && document.body.classList.contains("writing-open");
+    if (wasWriting && typeof flashWriterSuccess === "function") flashWriterSuccess();
+    if (typeof setOfflineMode === "function") setOfflineMode(true);
+    if (typeof sgHaptic === "function") sgHaptic(14);
+    toast("✓ 已存至本机，联网后自动上传并整理");
+  }
+  if (typeof navigator !== "undefined" && navigator.onLine === false && typeof enqueueOfflineSubmission === "function") {
+    enqueueOfflineSubmission(payload).then(finishOfflineSave);
+    return;
+  }
   api("POST", "/api/process", payload).then(function (r) {
     // User may have dictated another draft while the initial request was in flight.
     if ($("inRaw").value === raw) { $("inRaw").value = ""; saveDraft(); }
     try { localStorage.removeItem("sg_submission"); } catch (e) {}
+    try { localStorage.removeItem("sg_draft_cursor"); } catch (e) {}
+    if (typeof showPasteTitleBanner === "function") showPasteTitleBanner(null);
     _pendingNew = { t0: Date.now() };  // 日志页置顶骨架卡片,边等边看得到进度
     renderLog();
-    switchPane("log");
+    if (typeof sgHaptic === "function") sgHaptic(14);
+    var wasWriting = document.body.classList && document.body.classList.contains("writing-open");
+    if (wasWriting && typeof flashWriterSuccess === "function") {
+      flashWriterSuccess();
+      setTimeout(function () { switchPane("log"); }, prefersReducedMotion() ? 0 : 380);
+    } else {
+      if (typeof syncWriterSubmitState === "function") syncWriterSubmitState(false);
+      switchPane("log");
+    }
     pollJob(r.jobId, btn);
-    toast("原文已保存，可以稍后回来查看");
+    toast(typeof pickWarmSaveToast === "function" ? pickWarmSaveToast(mode) : "原文已保存，可以稍后回来查看");
     refreshJobs();
   }).catch(function (e) {
+    if (typeof enqueueOfflineSubmission === "function" && typeof isLikelyNetworkError === "function" && isLikelyNetworkError(e)) {
+      enqueueOfflineSubmission(payload).then(finishOfflineSave);
+      return;
+    }
     btn.disabled = false;
     btn.textContent = "提交并处理";
+    if (typeof syncWriterSubmitState === "function") syncWriterSubmitState(false);
+    $("procHint").hidden = false;
     $("procHint").textContent = "尚未确认接收，原文仍在输入框。重试同一内容不会重复归档。";
     toast(e.message);
   });
@@ -769,6 +839,7 @@ var _tlProgrammaticUntil = 0;// 程序滚动期间忽略回弹触发
 var _tlVisibleEntries = [];  // 当前时间轴上按日期排好序的条目
 
 function prefersReducedMotion() {
+  if (typeof getAppearanceMotionTier === "function" && getAppearanceMotionTier() === "off") return true;
   return typeof window !== "undefined" && window.matchMedia &&
     window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 }
@@ -854,6 +925,8 @@ function editArchiveEntry(entry, body) {
   if (_editingEntry !== null) return;
   _editingEntry = entry.id;
   _editorUnsaved = false;
+  var hostCard = body && body.closest ? body.closest(".tl-reader") : $("tlReader");
+  if (hostCard && hostCard.classList) hostCard.classList.add("is-editing");
   var original = entry.polished || "";
   var version = entry.contentVersion || 1;
   var draft = readEditDraft(entry.id);
@@ -926,7 +999,7 @@ function buildReaderHtml(e, animate) {
   var tab = _readingMode ? "整理" : (_activeTab[e.id] || "整理");
   if (e.derivedStale) {
     tab = _activeTab[e.id] = "整理";
-    e = { id: e.id, date: e.date, mode: e.mode, polished: e.polished, raw: e.raw, derivedStale: true };
+    e = { id: e.id, date: e.date, mode: e.mode, polished: e.polished, raw: e.raw, createdAt: e.createdAt, derivedStale: true };
   }
   var dateKey = (e.date || "").slice(0, 10);
   var mood = dateKey ? (state.moods[dateKey] || "") : "";
@@ -934,11 +1007,127 @@ function buildReaderHtml(e, animate) {
   var journal = splitJournalTitle(e.polished);
   var visibleBody = withoutJournalNotes(journal.body);
   var isPeriodSummary = e.mode === "/月总结" || e.mode === "/周总结";
+  var canFollowStory = !isPeriodSummary && e.mode !== "/查看画像";
   var hasAdvice = (e.advice || []).some(function (a) { return Boolean(adviceText(a)); });
   var hasRefs = !!(e.adviceRefs && e.adviceRefs.length);
   var hasResponse = Boolean(e.understanding || e.perspective || hasAdvice || hasRefs);
+  var timeDist = typeof entryTimeDistanceText === "function" ? entryTimeDistanceText(dateKey || e.date) : "";
+  var daysShort = typeof entryDaysShort === "function" ? entryDaysShort(dateKey || e.date) : "";
+
+  var outlineSummary = (!e.derivedStale && e.summary) ? mdText(e.summary).trim() : "";
+  if (!outlineSummary) {
+    var plainBody = mdText(visibleBody || e.raw || "").replace(/\n{3,}/g, "\n\n").trim();
+    outlineSummary = plainBody.length > 160 ? plainBody.slice(0, 160) + "…" : (plainBody || "(无正文)");
+  }
+  var outlineTags = [];
+  if (e.derivedStale) outlineTags.push('<span class="chip">待重新分析</span>');
+  else if (e.model === "import" && !e.understanding && !e.summary) outlineTags.push('<span class="chip">未生成 AI 分析</span>');
+  else {
+    if (e.understanding) outlineTags.push('<span class="chip acc">拾光已回应</span>');
+    if (hasAdvice) outlineTags.push('<span class="chip">含建议</span>');
+    if (e.perspective) outlineTags.push('<span class="chip">另一角度</span>');
+  }
+
+  var dm = /^(\d{4})-(\d{1,2})-(\d{1,2})/.exec(dateKey || "");
+  var ebookMonth = dm ? (dm[1] + "年" + (+dm[2]) + "月") : "";
+  var ebookDay = dm ? ((+dm[2]) + "月" + (+dm[3]) + "日") : (e.date || "未注明日期");
+  var wdStr = dm ? ("星期" + ["日", "一", "二", "三", "四", "五", "六"][new Date(+dm[1], +dm[2] - 1, +dm[3]).getDay()]) : "";
+  var createdTime = (e.createdAt && String(e.createdAt).length >= 16) ? String(e.createdAt).slice(11, 16) : "";
+  var ebookSubParts = [wdStr, createdTime, timeDist].filter(Boolean);
+
+  var curIdx = _tlVisibleEntries.findIndex(function (x) { return x.id === e.id; });
+  var hasPrev = curIdx > 0;
+  var hasNext = curIdx >= 0 && curIdx < _tlVisibleEntries.length - 1;
 
   var card = '<article class="card tl-reader ecard' + (animate && !prefersReducedMotion() ? " switching" : "") + '" id="tlReader" data-eid="' + e.id + '">';
+
+  // 1) 日志页下方精炼摘要/大纲预览卡（点卡片或点此卡放大进独立电子书阅读器）
+  card += '<div class="tl-outline-card">' +
+    '<div class="tl-outline-head">' +
+      '<div class="tl-outline-meta">' +
+        '<span class="tl-reader-date">' + esc(fmtDate(dateKey || e.date)) + '</span>' +
+        (moodEmoji ? ' <span class="tl-mood" title="' + esc(mood) + '">' + esc(moodEmoji) + '</span>' : "") +
+        (e.mode ? ' <span class="chip">' + esc(e.mode) + '</span>' : "") +
+      '</div>' +
+      (daysShort ? '<span class="tl-outline-distance">' + esc(daysShort) + '</span>' : "") +
+    '</div>' +
+    '<button type="button" class="tl-outline-trigger" data-open-reader="' + e.id + '">' +
+      (journal.title ? '<h2 class="tl-outline-title">' + esc(journal.title) + '</h2>' : "") +
+      '<p class="tl-outline-summary">' + esc(outlineSummary) + '</p>' +
+    '</button>' +
+    (outlineTags.length ? '<div class="tl-outline-tags">' + outlineTags.join("") + '</div>' : "") +
+    '<div class="tl-outline-foot">' +
+      '<button type="button" class="btn small tl-outline-read-btn" data-open-reader="' + e.id + '">展开阅读全文 →</button>' +
+      (canFollowStory ? '<button type="button" class="btn ghost small" data-follow-story="' + e.id + '">后来呢 →</button>' : "") +
+    '</div>' +
+  '</div>';
+
+  // 2) 独立全屏电子书阅读器视图
+  card += '<div class="reader-full-shell">' +
+    '<div class="reader-progress" id="readerProgress" aria-hidden="true"><div class="reader-progress-fill" id="readerProgressFill"></div></div>' +
+    '<div class="reader-topbar">' +
+      '<button type="button" class="reader-back-btn" id="btnReaderBack" aria-label="返回日志时间轴">‹ 日志</button>' +
+      '<span class="reader-month-label">' + esc(ebookMonth) + '</span>' +
+      '<div class="reader-top-actions">' +
+        '<button type="button" class="reader-icon-btn" id="btnReaderPrefs" aria-expanded="false" aria-label="阅读排版设置" title="阅读设置">Aa</button>' +
+        '<button type="button" class="reader-icon-btn" id="btnReaderMore" aria-expanded="false" aria-label="更多操作" title="更多操作">···</button>' +
+      '</div>' +
+    '</div>' +
+    '<div class="reader-popover" id="readerPrefsPanel" hidden>' +
+      '<div class="rp-row"><span class="rp-label">字号</span><div class="rp-seg">' +
+        '<button type="button" data-rp-key="size" data-rp-val="16">小</button>' +
+        '<button type="button" data-rp-key="size" data-rp-val="18">标准</button>' +
+        '<button type="button" data-rp-key="size" data-rp-val="20">大</button>' +
+        '<button type="button" data-rp-key="size" data-rp-val="22">特大</button>' +
+      '</div></div>' +
+      '<div class="rp-row"><span class="rp-label">行间距</span><div class="rp-seg cols-3">' +
+        '<button type="button" data-rp-key="lh" data-rp-val="1.75">紧凑</button>' +
+        '<button type="button" data-rp-key="lh" data-rp-val="2">舒适</button>' +
+        '<button type="button" data-rp-key="lh" data-rp-val="2.25">宽松</button>' +
+      '</div></div>' +
+      '<div class="rp-row"><span class="rp-label">字体</span><div class="rp-seg cols-3">' +
+        '<button type="button" data-rp-key="font" data-rp-val="serif">宋体</button>' +
+        '<button type="button" data-rp-key="font" data-rp-val="sans">黑体</button>' +
+        '<button type="button" data-rp-key="font" data-rp-val="system">系统</button>' +
+      '</div></div>' +
+      '<div class="rp-row"><span class="rp-label">阅读底色</span><div class="rp-seg">' +
+        '<button type="button" data-rp-key="theme" data-rp-val="auto">跟随</button>' +
+        '<button type="button" data-rp-key="theme" data-rp-val="warm">暖白</button>' +
+        '<button type="button" data-rp-key="theme" data-rp-val="pure">纯白</button>' +
+        '<button type="button" data-rp-key="theme" data-rp-val="night">夜间</button>' +
+      '</div></div>' +
+    '</div>' +
+    '<div class="reader-popover" id="readerMoreMenu" hidden><div class="reader-more-list">' +
+      (journal.title ? '<button type="button" data-copy-title="' + e.id + '">复制标题</button>' : "") +
+      (visibleBody ? '<button type="button" data-copy="' + e.id + '">复制正文与回应</button>' : "") +
+      '<button type="button" data-edit="' + e.id + '">' + (readEditDraft(e.id) ? "恢复编辑草稿" : "编辑正文") + '</button>' +
+      (!e.derivedStale ? '<button type="button" data-reader-tab="整理">查看正文与回应</button>' : "") +
+      (!e.derivedStale ? '<button type="button" data-reader-tab="复盘">查看复盘提炼</button>' : "") +
+      (!e.derivedStale ? '<button type="button" data-reader-tab="记忆">查看本次记忆</button>' : "") +
+      (!e.derivedStale ? '<button type="button" data-reader-tab="画像">查看画像变化</button>' : "") +
+      (e.raw ? '<button type="button" id="btnReaderOpenRaw">查看原始口述</button>' : "") +
+      '<button type="button" data-change-cover="' + e.id + '">更换日记封面</button>' +
+      '<button type="button" data-seal-letter="' + e.id + '">封存为写给未来的信</button>' +
+      (e.derivedStale || (e.model === "import" && !e.understanding && !e.summary) ? '<button type="button" data-reprocess="' + e.id + '">重新生成 AI 分析</button>' : "") +
+      '<button type="button" class="is-danger" data-del="' + e.id + '">删除这篇日记</button>' +
+    '</div></div>' +
+    '<div class="reader-copy-sheet" id="readerCopySheet" hidden>' +
+      (visibleBody ? '<button type="button" class="btn small" data-copy="' + e.id + '">复制正文与回应</button>' : "") +
+      (visibleBody ? '<button type="button" class="btn ghost small" id="btnReaderCopyPlain">仅复制纯正文</button>' : "") +
+      '<button type="button" class="btn ghost small" id="btnReaderCopyCancel">取消</button>' +
+    '</div>' +
+    '<div class="reader-ebook-head">' +
+      (typeof entryCoverSlug === "function"
+        ? '<div class="reader-cover-banner" style="background-image:url(/scenery/' + esc(entryCoverSlug(e)) + '.webp)"><span>' + esc(typeof sceneryNameBySlug === "function" ? sceneryNameBySlug(entryCoverSlug(e)) : "") + '</span></div>'
+        : "") +
+      '<div class="reader-ebook-date-row">' +
+        '<div><div class="reader-ebook-day">' + esc(ebookDay) + '</div>' +
+        (ebookSubParts.length ? '<div class="reader-ebook-sub">' + esc(ebookSubParts.join(" · ")) + '</div>' : "") + '</div>' +
+        (moodEmoji ? '<span class="reader-ebook-mood" title="' + esc(mood) + '">' + esc(moodEmoji) + '</span>' : "") +
+      '</div>' +
+      (journal.title ? '<h2 class="reader-ebook-title" title="长按复制标题">' + esc(journal.title) + '</h2>' : "") +
+    '</div>';
+
   card += '<div class="tl-reader-head">' +
     '<div class="tl-reader-meta">' +
     '<span class="tl-reader-date">' + esc(fmtDate(dateKey || e.date)) + '</span>' +
@@ -972,9 +1161,12 @@ function buildReaderHtml(e, animate) {
     (journal.title ? '<button type="button" class="btn small ghost" data-copy-title="' + e.id + '">复制标题</button>' : "") +
     (visibleBody ? '<button type="button" class="btn small" data-copy="' + e.id + '">复制正文</button>' : "") +
     '<button type="button" class="btn small ghost" data-edit="' + e.id + '">' + (readEditDraft(e.id) ? "恢复编辑草稿" : "编辑正文") + '</button>' +
-    (isPeriodSummary || e.mode === "/查看画像" ? "" : '<button type="button" class="btn small ghost" data-follow-story="' + e.id + '">后来呢</button>') +
+    (canFollowStory ? '<button type="button" class="btn small ghost" data-follow-story="' + e.id + '">后来呢</button>' : "") +
     '</div>' +
-    '<div class="journal-text">' + (isPeriodSummary ? mdWithRefs(visibleBody || "(无正文)", e.adviceRefs) : md(visibleBody || "(无正文)")) + '</div>';
+    '<div class="journal-text">' + (function () {
+      var rawHtml = isPeriodSummary ? mdWithRefs(visibleBody || "(无正文)", e.adviceRefs) : md(visibleBody || "(无正文)");
+      return typeof splitHtmlIntoSentences === "function" ? splitHtmlIntoSentences(rawHtml) : rawHtml;
+    })() + '</div>';
   if (hasResponse) card += '<div class="journal-response">';
   if (e.understanding) card += '<h3>理解与回应</h3><div>' + mdWithRefs(e.understanding, e.adviceRefs) + '</div>';
   if (e.perspective) card += '<h3>另一个值得考虑的角度 <span class="chip">推测</span></h3><div class="perspective-box">' + mdWithRefs(e.perspective, e.adviceRefs) + '</div>';
@@ -1000,7 +1192,7 @@ function buildReaderHtml(e, animate) {
   card += '</div>';
 
   if (e.derivedStale) {
-    return card + readerFooter(e);
+    return card + readerFooter(e, canFollowStory, hasPrev, hasNext);
   }
 
   card += '<div class="ebody" data-eb="复盘"' + (tab === "复盘" ? "" : " hidden") + '>';
@@ -1031,14 +1223,22 @@ function buildReaderHtml(e, animate) {
     });
     card += "</ul>";
   }
-  return card + readerFooter(e);
+  return card + readerFooter(e, canFollowStory, hasPrev, hasNext);
 }
 
-function readerFooter(e) {
+function readerFooter(e, canFollowStory, hasPrev, hasNext) {
   var card = "";
-  if (e.raw) card += '<details style="margin-top:10px"><summary>原始口述</summary><div class="hint" style="white-space:pre-wrap">' + esc(e.raw) + "</div></details>";
-  card += '<div class="row" style="margin-top:10px"><button type="button" class="btn danger small" data-del="' + e.id + '">删除</button></div>';
-  card += "</article>";
+  if (e.raw) card += '<details class="reader-raw-details" style="margin-top:14px"><summary>原始口述</summary><div class="hint" style="white-space:pre-wrap">' + esc(e.raw) + "</div></details>";
+  card += '<div class="reader-bottom-nav">' +
+    (canFollowStory ? '<button type="button" class="btn ghost small reader-later-btn" data-follow-story="' + e.id + '">后来呢 →</button>' : "") +
+    '<div class="reader-prev-next">' +
+      '<button type="button" class="btn ghost small" id="btnReaderPrev"' + (hasPrev ? "" : " disabled") + '>‹ 上一篇</button>' +
+      '<span class="reader-gesture-hint">单击正文隐显顶栏 · 双击编辑</span>' +
+      '<button type="button" class="btn ghost small" id="btnReaderNext"' + (hasNext ? "" : " disabled") + '>下一篇 ›</button>' +
+    '</div>' +
+  '</div>';
+  card += '<div class="row reader-footer-del" style="margin-top:10px"><button type="button" class="btn danger small" data-del="' + e.id + '">删除</button></div>';
+  card += "</div></article>";
   return card;
 }
 
@@ -1057,6 +1257,7 @@ function bindReaderEvents(root) {
   bindSourceLinks(root);
   root.querySelectorAll("[data-copy], [data-copy-title]").forEach(function (b) {
     b.onclick = function () {
+      if (typeof closeReaderPopups === "function") closeReaderPopups();
       var card = b.closest(".ecard");
       var e = entryForReader(card.dataset.eid);
       if (!e) return;
@@ -1070,6 +1271,7 @@ function bindReaderEvents(root) {
   });
   root.querySelectorAll("[data-edit]").forEach(function (b) {
     b.onclick = function () {
+      if (typeof closeReaderPopups === "function") closeReaderPopups();
       var card = b.closest(".ecard");
       var e = entryForReader(card.dataset.eid);
       if (e) editArchiveEntry(e, card.querySelector('.ebody[data-eb="整理"]'));
@@ -1077,6 +1279,7 @@ function bindReaderEvents(root) {
   });
   root.querySelectorAll("[data-reprocess]").forEach(function (b) {
     b.onclick = function () {
+      if (typeof closeReaderPopups === "function") closeReaderPopups();
       var eid = +b.dataset.reprocess;
       if (_reprocessing[eid] || _editingEntry !== null) return;
       b.disabled = true;
@@ -1095,6 +1298,7 @@ function bindReaderEvents(root) {
   });
   root.querySelectorAll("[data-del]").forEach(function (b) {
     b.onclick = function () {
+      if (typeof closeReaderPopups === "function") closeReaderPopups();
       if (_editingEntry !== null) { toast("请先保存或取消正在编辑的正文"); return; }
       if (!confirm("删除这条日志和本机编辑草稿？已确认的记忆和待办会保留。")) return;
       var delId = +b.dataset.del;
@@ -1104,13 +1308,27 @@ function bindReaderEvents(root) {
         clearEditDraft(delId);
         delete _pinnedEntryIds[delId];
         updateEntryCopies(delId, null);
-        if (_selectedEntryId === delId) _selectedEntryId = nextEntry ? nextEntry.id : null;
-        renderLog();
-        refreshAll();
-        toast("已删除");
+        var slotEl = document.querySelector('.tl-slot[data-eid="' + delId + '"]');
+        var readerEl = $("tlReader");
+        if (slotEl && slotEl.classList) slotEl.classList.add("is-removing");
+        if (readerEl && readerEl.classList) readerEl.classList.add("is-removing");
+        var finishDel = function () {
+          if (_selectedEntryId === delId) _selectedEntryId = nextEntry ? nextEntry.id : null;
+          if (!nextEntry) setReadingMode(false);
+          renderLog();
+          refreshAll();
+          toast("已删除");
+        };
+        if (prefersReducedMotion()) finishDel();
+        else setTimeout(finishDel, 200);
       }).catch(function (err) { toast(err.message); });
     };
   });
+  var curCard = root.querySelector ? root.querySelector("#tlReader") : null;
+  var curEntry = curCard && curCard.dataset ? entryForReader(curCard.dataset.eid) : null;
+  if (curEntry && typeof bindStandaloneReaderUI === "function") {
+    bindStandaloneReaderUI(root, curEntry);
+  }
 }
 
 function scrollTimelineToEntry(eid, instant) {
@@ -1138,6 +1356,7 @@ function selectTimelineEntry(eid, opts) {
   if (idx < 0) return;
   var entry = _tlVisibleEntries[idx];
   var changed = _selectedEntryId !== eid;
+  var prevId = _selectedEntryId;
   _selectedEntryId = eid;
 
   var track = $("tlTrack");
@@ -1166,10 +1385,13 @@ function selectTimelineEntry(eid, opts) {
 
   var wrap = $("tlReaderWrap");
   if (wrap && (changed || opts.forceReader)) {
-    if (_readingMode) $("logList").scrollTop = 0;
+    if (_readingMode && typeof saveReaderScrollPos === "function" && changed) saveReaderScrollPos(prevId);
     wrap.innerHTML = buildReaderHtml(entry, opts.animate !== false);
     bindReaderEvents(wrap);
+    if (_readingMode && typeof restoreReaderScrollPos === "function") restoreReaderScrollPos(entry.id);
+    else if (_readingMode) $("logList").scrollTop = 0;
   }
+  if (typeof scheduleTimelineFocusScale === "function") scheduleTimelineFocusScale();
 }
 
 function detectSettledTimelineEntry() {
@@ -1219,10 +1441,18 @@ function setReadingMode(enabled) {
   if (button) {
     button.textContent = enabled ? "退出阅读" : "沉浸阅读";
     button.setAttribute("aria-pressed", String(enabled));
-    if (enabled) button.focus();
+    if (enabled && button.focus) button.focus();
+  }
+  if (!enabled) {
+    if (typeof closeReaderPopups === "function") closeReaderPopups();
+    if (typeof setReaderChromeHidden === "function") setReaderChromeHidden(false);
+  } else if (typeof applyReaderPrefs === "function") {
+    applyReaderPrefs();
+    if (typeof updateReaderProgressBar === "function") setTimeout(updateReaderProgressBar, 30);
   }
   box.scrollTop = 0;
   if (!enabled) scrollTimelineToEntry(_selectedEntryId, true);
+  if (typeof syncAmbientMotionState === "function") syncAmbientMotionState();
 }
 
 function bindTimelineTools() {
@@ -1280,11 +1510,13 @@ function renderLog(opts) {
     return (e.date || "").slice(0, period.length) === period;
   }) : sourceEntries;
   var canLoadMore = !period && state.hasMoreEntries;
-  var picker = '<div class="row tl-month-tools">' +
-    '<label for="tlMonth">跳到月份</label><input type="month" id="tlMonth" placeholder="YYYY-MM" value="' +
-    esc(state.selectedMonth || state.selectedDate.slice(0, 7) || state.calMonth || todayKey().slice(0, 7)) + '">' +
-    '<button type="button" id="btnJumpMonth" class="btn ghost small">查看</button>' +
-    '<span class="hint" id="tlMonthStatus" role="status"></span></div>';
+  var activeYm = state.selectedMonth || state.selectedDate.slice(0, 7) || state.calMonth || todayKey().slice(0, 7);
+  var picker = typeof buildMonthRailHtml === "function"
+    ? buildMonthRailHtml(activeYm)
+    : ('<div class="row tl-month-tools">' +
+        '<label for="tlMonth">跳到月份</label><input type="month" id="tlMonth" placeholder="YYYY-MM" value="' + esc(activeYm) + '">' +
+        '<button type="button" id="btnJumpMonth" class="btn ghost small">查看</button>' +
+        '<span class="hint" id="tlMonthStatus" role="status"></span></div>');
   var visibleEntries = sortTimelineEntries(filtered);
   _tlVisibleEntries = visibleEntries;
 
@@ -1296,6 +1528,7 @@ function renderLog(opts) {
         '<button type="button" class="btn ghost small" id="btnLogShowAll" style="margin-top:10px">显示全部日志</button></div>'
       : '<div class="card empty">还没有归档的日志。<br>回「记录」页,说第一段吧。</div>');
     bindTimelineTools();
+    if (typeof bindMonthRailEvents === "function") bindMonthRailEvents();
     return;
   }
 
@@ -1345,6 +1578,7 @@ function renderLog(opts) {
         '</div>'
       : '') +
     (period ? '<button type="button" class="btn ghost small" id="btnTimelineShowAll">显示全部</button>' : (visibleEntries.length > 1 ? '<span class="hint tl-swipe-hint">左右滑动翻阅</span>' : '')) +
+    (typeof buildZoomScaleBarHtml === "function" ? buildZoomScaleBarHtml() : "") +
     '<button type="button" class="btn ghost small" id="btnReading" aria-pressed="' + _readingMode + '">' + (_readingMode ? "退出阅读" : "沉浸阅读") + '</button>' +
     '</div></div>';
 
@@ -1354,6 +1588,7 @@ function renderLog(opts) {
     var mood = dateKey ? (state.moods[dateKey] || "") : "";
     var moodEmoji = mood ? (MOOD_EMOJI[mood] || "") : "";
     var prev = timelineCardPreview(e);
+    var coverSlug = typeof entryCoverSlug === "function" ? entryCoverSlug(e) : "";
     return '<div class="tl-slot' + (active ? " selected" : "") + '" data-eid="' + e.id + '" data-date="' + esc(dateKey) + '">' +
       '<div class="tl-axis">' +
         '<span class="tl-dot" aria-hidden="true"></span>' +
@@ -1362,6 +1597,7 @@ function renderLog(opts) {
         (e.mode ? '<span class="chip tl-mode">' + esc(e.mode) + '</span>' : "") +
       '</div>' +
       '<button type="button" class="tl-card" role="tab" aria-selected="' + (active ? "true" : "false") + '"' + (active ? ' aria-current="true"' : "") + ' data-tl-select="' + e.id + '">' +
+        (coverSlug ? '<div class="tl-card-cover" style="background-image:url(/scenery/' + esc(coverSlug) + '.webp)" aria-hidden="true"></div>' : "") +
         (prev.title ? '<div class="tl-title">' + esc(prev.title) + '</div>' : "") +
         (prev.excerpt ? '<div class="tl-excerpt' + (prev.title ? "" : " tl-excerpt-only") + '">' + esc(prev.excerpt) + '</div>' : "") +
       '</button>' +
@@ -1390,6 +1626,7 @@ function renderLog(opts) {
     '<div class="tl-shell">' + tlHead +
       '<div class="tl-track' + (isSingleCard ? " single" : "") + '" id="tlTrack" role="tablist" aria-label="日志时间轴">' + cardsHtml + '</div>' +
     '</div>' +
+    '<div id="tlZoomView" hidden></div>' +
     '<div id="tlReaderWrap">' + buildReaderHtml(selectedEntry, !!opts.animateReader) + '</div>';
 
   box.innerHTML = h;
@@ -1412,6 +1649,17 @@ function renderLog(opts) {
   }
 
   bindTimelineTools();
+  if (typeof bindMonthRailEvents === "function") bindMonthRailEvents();
+  if (typeof bindTimelinePinchZoom === "function") bindTimelinePinchZoom();
+  box.querySelectorAll("[data-tl-zoom]").forEach(function (btn) {
+    btn.onclick = function () {
+      var cur = entryForReader(_selectedEntryId);
+      if (typeof setTimelineZoom === "function") setTimelineZoom(+btn.dataset.tlZoom, cur ? String(cur.date || "").slice(0, 10) : todayKey());
+    };
+  });
+  if (typeof _timelineZoom !== "undefined" && _timelineZoom > 1 && typeof renderZoomScaleOverlay === "function") {
+    renderZoomScaleOverlay(selectedEntry ? String(selectedEntry.date || "").slice(0, 10) : todayKey());
+  }
   var prevTlBtn = $("btnTlPrev");
   if (prevTlBtn) prevTlBtn.onclick = function () { stepTimeline(-1); };
   var nextTlBtn = $("btnTlNext");
@@ -1421,7 +1669,12 @@ function renderLog(opts) {
 
   box.querySelectorAll("[data-tl-select]").forEach(function (btn) {
     btn.onclick = function () {
-      selectTimelineEntry(+btn.dataset.tlSelect, { scroll: true, animate: true });
+      var targetId = +btn.dataset.tlSelect;
+      if (targetId === _selectedEntryId && !_readingMode && typeof openReaderWithFlip === "function") {
+        openReaderWithFlip(targetId, btn);
+        return;
+      }
+      selectTimelineEntry(targetId, { scroll: true, animate: true });
     };
   });
 
@@ -1432,6 +1685,7 @@ function renderLog(opts) {
     track.addEventListener("touchstart", cancelProgrammatic, { passive: true });
     track.addEventListener("wheel", cancelProgrammatic, { passive: true });
     track.addEventListener("scroll", function () {
+      if (typeof scheduleTimelineFocusScale === "function") scheduleTimelineFocusScale();
       if (Date.now() < _tlProgrammaticUntil) return;
       clearTimeout(_tlScrollTimer);
       _tlScrollTimer = setTimeout(detectSettledTimelineEntry, 140);
@@ -1468,6 +1722,7 @@ function renderLog(opts) {
     _tlProgrammaticUntil = Date.now() + 180;
     track.scrollLeft = prevScroll;
   }
+  if (typeof scheduleTimelineFocusScale === "function") setTimeout(scheduleTimelineFocusScale, 20);
 }
 
 if (typeof window !== "undefined" && window.addEventListener) {
@@ -2021,7 +2276,11 @@ function recoverSession() {
       localStorage.removeItem('sg_failed_raw');
       toast('已找回上次暂存的口述原文');
     }
+    if (sessionStorage && sessionStorage.getItem('sg_writing_open') === '1' && $('inRaw').value.trim()) {
+      if (typeof setFocusWriter === 'function') setFocusWriter(true);
+    }
   } catch (e) {}
+  if (typeof syncWriterChrome === 'function') syncWriterChrome();
 }
 
 greet();
@@ -3383,12 +3642,17 @@ window.__sgIncomingShare = function (text) {
   if (!input) return false;
   input.value = input.value ? (input.value + "\n\n" + t) : t;
   saveDraft();
-  if (input.focus) input.focus();
+  if (typeof setFocusWriter === "function") setFocusWriter(true);
+  else if (input.focus) input.focus();
   toast("已接收分享文字到草稿框");
   return true;
 };
 
 window.__sgHandleBack = function () {
+  if (typeof closePrivacyCurtain === "function" && closePrivacyCurtain()) return true;
+  if (typeof closeCardActionSheet === "function" && closeCardActionSheet()) return true;
+  if (typeof closeAppearanceDialog === "function" && closeAppearanceDialog()) return true;
+  if (typeof setPureScenery === "function" && setPureScenery(false)) return true;
   if (typeof setFocusWriter === "function" && setFocusWriter(false)) return true;
   if (typeof closeAppMenu === "function" && closeAppMenu()) return true;
   if (typeof reflectionRequest !== "undefined" && reflectionRequest && $("btnStoryBack")) {
@@ -3407,8 +3671,17 @@ window.__sgHandleBack = function () {
     renderLog();
     return true;
   }
+  if (typeof closeCoverPicker === "function" && closeCoverPicker()) return true;
+  if (typeof closeFutureLettersDialog === "function" && closeFutureLettersDialog()) return true;
+  if (typeof closeSentenceSheet === "function" && closeSentenceSheet()) return true;
+  if (typeof closeReaderPopups === "function" && closeReaderPopups()) return true;
+  if (typeof _timelineZoom !== "undefined" && _timelineZoom > 1 && typeof setTimelineZoom === "function") {
+    setTimelineZoom(1);
+    return true;
+  }
   if (_readingMode) {
-    setReadingMode(false);
+    if (typeof closeReaderWithFlip === "function") closeReaderWithFlip();
+    else setReadingMode(false);
     return true;
   }
   var activeTab = document.querySelector("#navTabs button.active");
@@ -3423,10 +3696,14 @@ window.__sgHandleBack = function () {
   if (typeof location === "undefined" || !location.search) return;
   try {
     var params = new URLSearchParams(location.search);
-    var shared = params.get("share_text");
+    var parts = [params.get("share_title"), params.get("share_text"), params.get("share_url")]
+      .map(function (s) { return (s || "").trim(); }).filter(Boolean);
+    var shared = parts.join("\n");
     if (!shared) return;
     window.__sgIncomingShare(shared);
+    params.delete("share_title");
     params.delete("share_text");
+    params.delete("share_url");
     var qs = params.toString();
     if (typeof history !== "undefined" && history.replaceState) {
       history.replaceState(null, "", location.pathname + (qs ? "?" + qs : "") + (location.hash || ""));

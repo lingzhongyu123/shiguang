@@ -1,0 +1,465 @@
+/* Phase 2：横向年月心情导航条 + 时间轴卡片聚焦缩放 + 精炼摘要大纲卡 + 独立电子书阅读器。 */
+
+/* ---- 横向年份 + 月份圆点 + 当月代表心情导航条 ---- */
+.tl-month-rail {
+  padding: 10px 12px 10px;
+  margin-bottom: 12px;
+}
+.mrail-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.mrail-year-btn, .mrail-year-static {
+  border: 0;
+  background: none;
+  padding: 2px 6px;
+  border-radius: 999px;
+  font: 650 14px var(--font-body);
+  color: var(--fg);
+  letter-spacing: .04em;
+}
+.mrail-year-btn { cursor: pointer; background: var(--accent-soft); color: var(--accent); padding: 4px 10px; }
+.mrail-actions { display: flex; align-items: center; gap: 6px; }
+.mrail-actions .hint { margin: 0; font-size: 12px; }
+.mrail-track {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding: 4px 2px 2px;
+  overscroll-behavior-x: contain;
+}
+.mrail-track::-webkit-scrollbar { display: none; }
+.mrail-node {
+  position: relative;
+  flex: 0 0 auto;
+  min-width: 52px;
+  border: 0;
+  background: none;
+  padding: 4px 6px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  color: var(--muted);
+  font: 500 12px var(--font-body);
+}
+.mrail-node::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 29px;
+  height: 1.5px;
+  background: var(--line);
+  z-index: 0;
+}
+.mrail-node:first-child::before { left: 50%; }
+.mrail-node:last-child::before { right: 50%; }
+.mrail-dot {
+  position: relative;
+  z-index: 1;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  border: 2px solid var(--line);
+  background: var(--surface);
+  transition: transform .18s ease, background .18s ease, border-color .18s ease, box-shadow .18s ease;
+}
+.mrail-node.has-data .mrail-dot { border-color: var(--accent); }
+.mrail-node.is-current .mrail-dot {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  transform: scale(1.15);
+}
+.mrail-node.is-selected .mrail-label { color: var(--accent); font-weight: 700; }
+.mrail-node.is-selected .mrail-dot {
+  border-color: var(--accent);
+  background: var(--accent);
+  transform: scale(1.25);
+  box-shadow: 0 0 0 4px var(--accent-soft);
+}
+.mrail-emoji {
+  font-size: 13px;
+  line-height: 1;
+  min-height: 14px;
+}
+
+/* ---- 日志页下方：精炼摘要/大纲预览卡（点卡片或此卡放大进独立阅读器） ---- */
+#logList:not(.is-reading) .reader-full-shell { display: none; }
+#logList:not(.is-reading) .tl-reader.is-editing .reader-full-shell { display: block; }
+#logList:not(.is-reading) .tl-reader.is-editing .tl-outline-card { display: none; }
+#logList.is-reading .tl-outline-card { display: none; }
+#logList.is-reading .tl-reader > .reader-full-shell { display: block; }
+
+.tl-outline-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.tl-outline-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.tl-outline-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.tl-outline-distance {
+  font-size: 12.5px;
+  color: var(--accent);
+  opacity: .9;
+}
+.tl-outline-trigger {
+  width: 100%;
+  border: 0;
+  background: none;
+  padding: 0;
+  text-align: left;
+  cursor: pointer;
+  color: var(--fg);
+  font-family: var(--font-body);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.tl-outline-title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 20px;
+  line-height: 1.42;
+  color: var(--fg);
+}
+.tl-outline-summary {
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.78;
+  color: var(--scenery-muted, var(--muted));
+  display: -webkit-box;
+  -webkit-line-clamp: 4;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  white-space: pre-wrap;
+}
+.tl-outline-tags {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.tl-outline-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+.tl-outline-read-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 600;
+}
+
+/* 卡片删除淡出退场 */
+.tl-slot.is-removing, .tl-reader.is-removing {
+  opacity: 0 !important;
+  transform: scale(.94) !important;
+  transition: opacity 220ms ease, transform 220ms ease !important;
+}
+
+/* ---- 独立全屏电子书阅读器 ---- */
+#logList.is-reading {
+  --reader-bg: var(--bg);
+  --reader-fg: var(--fg);
+  --reader-muted: var(--muted);
+  --reader-surface: var(--surface);
+  --reader-line: var(--line);
+  background: var(--reader-bg);
+  color: var(--reader-fg);
+  padding: 0 0 calc(44px + var(--safe-bottom));
+}
+#logList.is-reading[data-reader-theme="warm"] {
+  --reader-bg: #f8f4ec;
+  --reader-fg: #2b261f;
+  --reader-muted: #766d60;
+  --reader-surface: #efe9dc;
+  --reader-line: rgba(65,53,37,.12);
+}
+#logList.is-reading[data-reader-theme="pure"] {
+  --reader-bg: #ffffff;
+  --reader-fg: #1d232a;
+  --reader-muted: #67727d;
+  --reader-surface: #f4f6f8;
+  --reader-line: rgba(20,30,42,.10);
+}
+#logList.is-reading[data-reader-theme="night"] {
+  --reader-bg: #151b21;
+  --reader-fg: #dde3e9;
+  --reader-muted: #8f9ba7;
+  --reader-surface: #1e2730;
+  --reader-line: rgba(220,235,248,.12);
+}
+#logList.is-reading .tl-shell { display: none; }
+#logList.is-reading .tl-month-rail { display: none; }
+
+/* 顶部极细阅读进度条 */
+.reader-progress {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2.5px;
+  z-index: 32;
+  background: transparent;
+  pointer-events: none;
+}
+.reader-progress-fill {
+  height: 100%;
+  width: 0;
+  background: var(--accent);
+  transition: width 90ms linear;
+}
+
+/* 独立阅读器顶栏（单击正文可自动柔和隐去） */
+.reader-topbar {
+  position: sticky;
+  top: 0;
+  z-index: 25;
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: 8px;
+  padding: calc(10px + var(--safe-top)) max(14px, calc(50% - 340px)) 10px;
+  background: color-mix(in srgb, var(--reader-bg, var(--bg)) 92%, transparent);
+  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(14px);
+  border-bottom: 1px solid var(--reader-line, var(--line));
+  transition: opacity 220ms ease, transform 220ms ease;
+}
+#logList.is-reading.reader-chrome-hidden .reader-topbar {
+  opacity: 0;
+  transform: translateY(-100%);
+  pointer-events: none;
+}
+.reader-back-btn {
+  justify-self: start;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: 500 15px var(--font-body);
+  padding: 6px 4px;
+  min-height: 38px;
+  cursor: pointer;
+}
+.reader-month-label {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--reader-muted, var(--muted));
+  letter-spacing: .04em;
+}
+.reader-top-actions {
+  justify-self: end;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.reader-icon-btn {
+  border: 0;
+  background: none;
+  color: var(--reader-fg, var(--fg));
+  min-width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font: 600 14px var(--font-display);
+  cursor: pointer;
+}
+.reader-icon-btn:active { background: var(--reader-surface, var(--surface)); }
+
+/* 阅读器浮层：Aa 电子书排版面板 & ··· 更多菜单 & 长按复制条 */
+.reader-popover {
+  position: fixed;
+  top: calc(56px + var(--safe-top));
+  right: max(14px, calc(50% - 340px));
+  z-index: 35;
+  width: min(300px, calc(100vw - 28px));
+  padding: 14px;
+  border-radius: 18px;
+  background: var(--reader-surface, var(--surface));
+  color: var(--reader-fg, var(--fg));
+  border: 1px solid var(--reader-line, var(--line));
+  box-shadow: 0 12px 38px rgba(8,22,34,.22);
+  animation: rise 180ms ease-out;
+}
+.reader-popover[hidden] { display: none; }
+.rp-row { display: flex; flex-direction: column; gap: 6px; margin-bottom: 12px; }
+.rp-row:last-child { margin-bottom: 0; }
+.rp-label { font-size: 12px; color: var(--reader-muted, var(--muted)); }
+.rp-seg { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 5px; }
+.rp-seg.cols-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.rp-seg button {
+  border: 1px solid var(--reader-line, var(--line));
+  background: var(--reader-bg, var(--bg));
+  color: var(--reader-fg, var(--fg));
+  border-radius: 10px;
+  padding: 7px 4px;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.rp-seg button.active {
+  background: var(--accent);
+  color: #fff;
+  border-color: var(--accent);
+  font-weight: 600;
+}
+
+.reader-more-list {
+  display: flex;
+  flex-direction: column;
+}
+.reader-more-list button {
+  border: 0;
+  background: none;
+  color: var(--reader-fg, var(--fg));
+  text-align: left;
+  padding: 11px 6px;
+  font: 500 14.5px var(--font-body);
+  cursor: pointer;
+  border-radius: 10px;
+}
+.reader-more-list button + button { border-top: 1px solid var(--reader-line, var(--line)); }
+.reader-more-list button.is-danger { color: var(--pending); }
+
+.reader-copy-sheet {
+  position: fixed;
+  left: 50%;
+  bottom: calc(22px + var(--safe-bottom));
+  transform: translateX(-50%);
+  z-index: 36;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: 999px;
+  background: var(--reader-surface, var(--surface));
+  border: 1px solid var(--reader-line, var(--line));
+  box-shadow: 0 10px 30px rgba(8,22,34,.24);
+}
+.reader-copy-sheet[hidden] { display: none; }
+
+/* 电子书正文区 */
+#logList.is-reading #tlReaderWrap {
+  max-width: 720px;
+  margin: 0 auto;
+  padding: 0 20px;
+}
+#logList.is-reading .card.tl-reader {
+  padding: 0;
+  color: var(--reader-fg, var(--fg));
+}
+.reader-ebook-head {
+  padding: 24px 0 18px;
+  border-bottom: 1px solid var(--reader-line, var(--line));
+  margin-bottom: 22px;
+}
+.reader-ebook-date-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.reader-ebook-day {
+  font-family: var(--font-display);
+  font-size: 26px;
+  font-weight: 700;
+  line-height: 1.25;
+  color: var(--reader-fg, var(--fg));
+}
+.reader-ebook-sub {
+  font-size: 13px;
+  color: var(--reader-muted, var(--muted));
+  margin-top: 4px;
+}
+.reader-ebook-mood {
+  font-size: 26px;
+  line-height: 1;
+  padding-top: 2px;
+}
+.reader-ebook-title {
+  margin: 18px 0 0;
+  font-family: var(--font-display);
+  font-size: 23px;
+  font-weight: 700;
+  line-height: 1.45;
+  color: var(--reader-fg, var(--fg));
+}
+#logList.is-reading .journal-text {
+  font-size: var(--reader-size, 18px);
+  line-height: var(--reader-lh, 2.0);
+  letter-spacing: .02em;
+  color: var(--reader-fg, var(--fg));
+}
+#logList.is-reading[data-reader-font="serif"] .journal-text { font-family: "Songti SC", "Noto Serif SC", "STSong", Georgia, serif; }
+#logList.is-reading[data-reader-font="sans"] .journal-text { font-family: "PingFang SC", "Noto Sans SC", "Microsoft YaHei", sans-serif; }
+#logList.is-reading[data-reader-font="system"] .journal-text { font-family: -apple-system, BlinkMacSystemFont, system-ui, sans-serif; }
+
+#logList.is-reading .journal-response {
+  margin-top: 28px;
+  padding-top: 22px;
+  border-top: 1px solid var(--reader-line, var(--line));
+  color: var(--reader-fg, var(--fg));
+}
+#logList.is-reading .journal-response h3 {
+  font-family: var(--font-display);
+  font-size: 15px;
+  letter-spacing: .04em;
+  color: var(--accent);
+  margin: 18px 0 8px;
+}
+#logList.is-reading .journal-response h3:first-child { margin-top: 0; }
+#logList.is-reading .etabs { display: none; }
+#logList.is-reading .tl-reader-head { display: none; }
+#logList.is-reading .reader-footer-del { display: none; }
+
+/* 阅读器底部：后来呢 + 上一篇 / 下一篇 */
+.reader-bottom-nav {
+  margin-top: 32px;
+  padding-top: 20px;
+  border-top: 1px solid var(--reader-line, var(--line));
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 16px;
+}
+.reader-later-btn {
+  padding: 9px 22px;
+  border-radius: 999px;
+  font-weight: 600;
+}
+.reader-prev-next {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.reader-prev-next button { min-height: 40px; padding: 6px 12px; }
+.reader-prev-next button:disabled { opacity: .35; }
+.reader-gesture-hint {
+  font-size: 11.5px;
+  color: var(--reader-muted, var(--muted));
+  opacity: .75;
+  text-align: center;
+}

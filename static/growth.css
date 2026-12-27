@@ -1,0 +1,141 @@
+/* 成长洞察工作室：人生章节、过去的我、个人认知地图 SVG、观点对照、循环流程图、微小的改变。 */
+
+.reflect-subtabs.is-scroll {
+  display: flex;
+  overflow-x: auto;
+  scrollbar-width: none;
+  gap: 5px;
+  padding: 5px;
+}
+.reflect-subtabs.is-scroll::-webkit-scrollbar { display: none; }
+.reflect-subtabs.is-scroll button {
+  flex: 0 0 auto;
+  white-space: nowrap;
+  padding: 7px 11px;
+  font-size: 13px;
+}
+
+/* ---- 人生章节 ---- */
+.chap-book-head {
+  text-align: center;
+  font-family: var(--font-display);
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: .12em;
+  padding: 12px 0 6px;
+  color: var(--fg);
+}
+.chap-card {
+  margin-top: 10px;
+  border-radius: 15px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  padding: 0 14px;
+}
+.chap-sum {
+  cursor: pointer;
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 0;
+}
+.chap-sum::-webkit-details-marker { display: none; }
+.chap-num {
+  font-family: var(--font-display);
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--accent);
+  background: var(--accent-soft);
+  padding: 4px 10px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+.chap-sum-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.chap-sum-main strong { font-family: var(--font-display); font-size: 16.5px; color: var(--fg); }
+.chap-range { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.chap-body { border-top: 1px solid var(--line); padding: 12px 0 14px; }
+.chap-summary { margin: 0 0 10px; font-size: 14px; line-height: 1.75; color: var(--fg); }
+.chap-sec { margin-top: 10px; }
+.chap-sec h4 { margin: 0 0 4px; font-size: 12.5px; color: var(--accent); }
+.chap-sec ul { margin: 0; padding-left: 18px; font-size: 13.5px; line-height: 1.7; }
+.chap-sec p { margin: 0; font-size: 13.5px; line-height: 1.7; }
+
+/* ---- 过去的我会怎么想 ---- */
+.ps-period {
+  padding: 12px;
+  border-radius: 13px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  margin-top: 9px;
+}
+.ps-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 6px; }
+.ps-spec { margin: 0 0 8px; font-size: 14.5px; line-height: 1.75; color: var(--fg); }
+
+/* ---- 个人认知地图 SVG ---- */
+.mm-controls { display: flex; align-items: center; gap: 6px; margin-bottom: 8px; flex-wrap: wrap; }
+.mm-viewport {
+  width: 100%;
+  height: 360px;
+  overflow: hidden;
+  border-radius: 15px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  touch-action: none;
+  cursor: grab;
+}
+.mm-viewport:active { cursor: grabbing; }
+.mm-edge { fill: none; stroke: var(--accent); stroke-width: 1.8; opacity: .45; }
+.mm-edge.is-sub { stroke-dasharray: 4 3; opacity: .38; }
+.mm-node { cursor: pointer; }
+.mm-node text { text-anchor: middle; font-size: 12.5px; font-family: var(--font-body); fill: var(--fg); pointer-events: none; }
+.mm-root rect { fill: var(--accent); }
+.mm-root text { fill: #fff; font-weight: 700; }
+.mm-branch rect { fill: var(--accent-soft); stroke: var(--accent); stroke-width: 1.2; }
+.mm-branch text { fill: var(--accent); font-weight: 600; }
+.mm-topic rect { fill: var(--bg); stroke: var(--line); stroke-width: 1.2; }
+.mm-detail {
+  margin-top: 12px;
+  padding: 14px;
+  border-radius: 15px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+}
+.mm-detail[hidden] { display: none; }
+
+/* ---- 观点变化 & 反复循环 & 微小改变 ---- */
+.vs-arrow { text-align: center; color: var(--accent); font-weight: 700; margin: 4px 0; }
+.audit-quote-btn.is-later { border-color: var(--accent); }
+
+.loop-flow {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 10px 8px;
+  border-radius: 14px;
+  background: var(--bg);
+}
+.loop-step {
+  padding: 8px 16px;
+  border-radius: 999px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  font-size: 13.5px;
+  font-weight: 500;
+  text-align: center;
+  max-width: 92%;
+}
+.loop-arrow { font-size: 13px; color: var(--accent); margin: 3px 0; }
+.loop-arrow.is-back { font-size: 12px; opacity: .78; margin-top: 6px; }
+
+.ms-card {
+  margin-top: 10px;
+  padding: 13px 14px;
+  border-radius: 14px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+}
+.ms-head { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+.ms-head strong { font-size: 15px; flex: 1; }
+.ms-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); flex-shrink: 0; }
+.ms-note { margin: 0 0 8px; font-size: 13.5px; color: var(--muted); line-height: 1.65; }

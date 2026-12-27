@@ -205,7 +205,7 @@ test('index.html removes goals/todos cards and keeps 那年今日 before compose
 
 test('all scenery entries have matching webp files',()=>{
   const files=[...source.matchAll(/\{\s*file:\s*"([^"]+)"/g)].map(m=>m[1]);
-  assert.equal(files.length, 41);
+  assert.equal(files.length, 54);
   for (const f of files) {
     assert.ok(fs.existsSync('static/scenery/' + f + '.webp'), 'Missing scenery webp: ' + f);
   }
@@ -1049,4 +1049,382 @@ test('immersive reading preserves navigation, reader actions and Android back be
   assert.equal(c.window.__sgHandleBack(),true);
   assert.equal(c._readingMode,false);
   assert.equal(c._selectedEntryId,1);
+});
+
+test('phase 1: scenery metadata, revisit days-ago, Huawei-Notes writer tools, and warm motion helpers',()=>{
+  const scenerySrc = fs.readFileSync('static/scenery.js', 'utf8');
+  const writerSrc = fs.readFileSync('static/writer.js', 'utf8');
+  const motionSrc = fs.readFileSync('static/motion.js', 'utf8');
+  const {context:c, data, element:e} = harness();
+  // Provide minimal body/classList/dataset/event support for companion modules
+  const cls = new Set();
+  c.document.body.dataset = { pane: 'record' };
+  c.document.body.style = { setProperty(){} };
+  c.document.body.classList = {
+    add(k){ cls.add(k); },
+    remove(k){ cls.delete(k); },
+    contains(k){ return cls.has(k); },
+    toggle(k, force){ if (force === undefined) { if (cls.has(k)) cls.delete(k); else cls.add(k); } else if (force) cls.add(k); else cls.delete(k); }
+  };
+  c.document.addEventListener = ()=>{};
+  vm.runInContext(scenerySrc, c);
+  vm.runInContext(writerSrc, c);
+  vm.runInContext(motionSrc, c);
+
+  // 1) All 54 sceneries carry precomputed brightness & category metadata
+  assert.equal(c.SCENERY_LIST.length, 54);
+  for (const sc of c.SCENERY_LIST) {
+    assert.ok(['bright', 'mid', 'dark'].includes(sc.topTone), 'topTone ' + sc.file);
+    assert.ok(['light', 'dark'].includes(sc.tone), 'tone ' + sc.file);
+    assert.ok(['mountain', 'snow', 'lake', 'forest'].includes(sc.cat), 'cat ' + sc.file);
+  }
+  c.applySceneryTone({ topTone: 'bright', tone: 'light' });
+  assert.equal(c.document.body.dataset.sceneryTop, 'bright');
+  assert.equal(c.document.body.dataset.sceneryTone, 'light');
+
+  // 2) Pure-scenery mode toggles cleanly and exits via Android back button
+  e('app').hidden = false;
+  assert.equal(c.setPureScenery(true), true);
+  assert.equal(cls.has('pure-scenery'), true);
+  assert.equal(c.window.__sgHandleBack(), true);
+  assert.equal(cls.has('pure-scenery'), false);
+
+  // 3) Revisit card keeps revisitDate exact and adds relative days in revisitAgo
+  c.renderRevisitCard({ id: 9, date: '2026-05-04', excerpt: '旧日记内容', summary: '旧日记内容' }, false, 0);
+  assert.equal(e('revisitDate').textContent, '2026-05-04');
+  assert.match(e('revisitAgo').textContent, /天前/);
+
+  // 4) Writer undo/redo stack, paste title detection, draft trigger preview, and mode persistence
+  e('inRaw').value = '第一版文字';
+  c.pushWriterSnapshot(true);
+  e('inRaw').value = '第一版文字，加上第二句';
+  c.pushWriterSnapshot(true);
+  assert.equal(c.applyWriterHistory(-1), true);
+  assert.equal(e('inRaw').value, '第一版文字');
+  assert.equal(c.applyWriterHistory(1), true);
+  assert.equal(e('inRaw').value, '第一版文字，加上第二句');
+
+  c.syncWriterChrome();
+  assert.match(e('writerPromptTitle').textContent, /继续未完成的记录/);
+  assert.equal(e('writerPromptPreview').hidden, false);
+
+  const cand = c.detectPastedTitle('周末山间散步\n今天下午沿着山路走了很远，心情慢慢平静下来，也重新整理了接下来的计划。');
+  assert.ok(cand);
+  assert.equal(cand.title, '周末山间散步');
+  assert.match(cand.formatted, /^# 周末山间散步\n\n/);
+  assert.equal(c.detectPastedTitle('这是一句带句号的正文。\n后面继续写很多很多字凑够长度用来测试不会被当成标题。'), null);
+
+  c.rememberLastMode('/深度复盘');
+  assert.equal(data.get('sg_last_mode'), '/深度复盘');
+
+  // 5) Warm contextual save toast returns non-empty human copy
+  assert.ok(c.pickWarmSaveToast('').length >= 6);
+  assert.match(c.pickWarmSaveToast('/周总结'), /总结/);
+});
+
+test('phase 2: standalone reader prefs, time distance, summary outline card, and horizontal month-mood rail',()=>{
+  const readerSrc = fs.readFileSync('static/reader.js', 'utf8');
+  const {context:c, data, element:e} = harness();
+  vm.runInContext(readerSrc, c);
+
+  // 1) Reader typography preferences persist and apply to #logList
+  c.saveReaderPrefs({ size: 20, lh: 2.25, font: 'sans', theme: 'warm' });
+  assert.equal(JSON.parse(data.get('sg_reader_prefs')).theme, 'warm');
+  assert.equal(e('logList').dataset.readerTheme, 'warm');
+  assert.equal(e('logList').dataset.readerFont, 'sans');
+
+  // 2) Time distance text
+  assert.match(c.entryTimeDistanceText('2026-05-04'), /这是 \d+ 天前的你写下的文字/);
+  assert.equal(c.entryTimeDistanceText(c.todayKey()), '这是今天写下的文字');
+
+  // 3) Horizontal month rail aggregates representative moods per month
+  c.state.moods = { '2026-05-01': '愉快', '2026-05-04': '愉快', '2026-05-09': '平静', '2026-06-15': '兴奋' };
+  c.state.entries = [
+    { id: 10, date: '2026-06-15', polished: '# 夏日傍晚\n沿着湖边慢跑。', summary: '傍晚湖边跑步放空。', understanding: '你享受当下。' },
+    { id: 9, date: '2026-05-04', polished: '# 五月初\n第一次慢跑三公里。' }
+  ];
+  const railHtml = c.buildMonthRailHtml('2026-06');
+  assert.match(railHtml, /data-mrail-ym="2026-05"[\s\S]*🙂/);
+  assert.match(railHtml, /data-mrail-ym="2026-06"[\s\S]*😄/);
+
+  // 4) buildReaderHtml renders summary outline card + standalone ebook reader chrome
+  c._tlVisibleEntries = c.state.entries;
+  const html = c.buildReaderHtml(c.state.entries[0]);
+  assert.match(html, /class="tl-outline-card"/);
+  assert.match(html, /傍晚湖边跑步放空。/);
+  assert.match(html, /data-open-reader="10"/);
+  assert.match(html, /id="readerProgressFill"/);
+  assert.match(html, /id="btnReaderPrefs"/);
+  assert.match(html, /id="btnReaderMore"/);
+  assert.match(html, /id="btnReaderNext"/);
+});
+
+test('living scenery pauses in writer/reader, quick notes preserve originals on merge, and sentence highlights split safely',()=>{
+  const scenerySrc = fs.readFileSync('static/scenery.js', 'utf8');
+  const jotsSrc = fs.readFileSync('static/jots.js', 'utf8');
+  const {context:c, element:e} = harness();
+  const cls = new Set();
+  c.document.body.dataset = { pane: 'record' };
+  c.document.body.style = { setProperty(){} };
+  c.document.body.classList = {
+    add(k){ cls.add(k); },
+    remove(k){ cls.delete(k); },
+    contains(k){ return cls.has(k); },
+    toggle(k, force){ if (force === undefined) { if (cls.has(k)) cls.delete(k); else cls.add(k); } else if (force) cls.add(k); else cls.delete(k); }
+  };
+  c.document.addEventListener = ()=>{};
+  vm.runInContext(scenerySrc, c);
+  vm.runInContext(jotsSrc, c);
+
+  // 1) Living ambient background pauses automatically during writing & reading
+  c.configureAmbientForScene({ cat: 'snow' });
+  assert.equal(c.isAmbientPaused(), false);
+  cls.add('writing-open');
+  c.syncAmbientMotionState();
+  assert.equal(c.isAmbientPaused(), true);
+  assert.equal(cls.has('motion-paused'), true);
+  cls.delete('writing-open');
+  cls.add('reading-open');
+  c.syncAmbientMotionState();
+  assert.equal(c.isAmbientPaused(), true);
+  cls.delete('reading-open');
+  c.syncAmbientMotionState();
+  assert.equal(c.isAmbientPaused(), false);
+
+  // 2) Quick notes render & merge into writer while preserving original state.quickNotes
+  const today = c.todayKey();
+  c.state.quickNotes = [{ id: 8, date: today, content: '刚才突然意识到，我可能一直在追求别人认可的优秀。', mergedEntryId: null, createdAt: today + ' 14:20:00' }];
+  c.renderQuickNotes();
+  assert.match(e('quickNotesBrief').textContent, /今天 1 条/);
+  assert.equal(e('writerJotsBar').hidden, false);
+  c.mergeQuickNotesIntoWriter(c.state.quickNotes);
+  assert.match(e('inRaw').value, /\[14:20 随手记\] 刚才突然意识到/);
+  assert.equal(c.state.quickNotes.length, 1);
+
+  // 3) Sentence splitter wraps sentences without breaking inline HTML tags
+  const wrapped = c.splitHtmlIntoSentences('第一句话。<b>加粗的第二句！</b>第三句？');
+  assert.match(wrapped, /class="reader-sent"[^>]*>第一句话。<\/span>/);
+  assert.match(wrapped, /<b><span class="reader-sent"[^>]*>加粗的第二句！<\/span><\/b>/);
+
+  // 4) Highlights render quote, note, and source jump cleanly
+  c.state.highlights = [{ id: 3, entryId: 12, entryDate: '2026-12-20', quote: '慢慢走比较快。', note: '提醒自己别急', createdAt: '2026-12-20 20:00:00' }];
+  c.renderHighlights();
+  assert.match(e('highlightsList').innerHTML, /慢慢走比较快。/);
+  assert.match(e('highlightsList').innerHTML, /提醒自己别急/);
+  assert.match(e('highlightsList').innerHTML, /data-source="12"/);
+});
+
+test('explore & growth modules: covers, filmstrip, 4-scale zoom, parallel time, future letters, chapters, and mind map',()=>{
+  const exploreSrc = fs.readFileSync('static/explore.js', 'utf8');
+  const growthSrc = fs.readFileSync('static/growth.js', 'utf8');
+  const {context:c, element:e} = harness();
+  const created = [];
+  c.document.createElement = () => { const el = mkEl(); created.push(el); return el; };
+  vm.runInContext(exploreSrc, c);
+  vm.runInContext(growthSrc, c);
+
+  // 1) Per-entry cover slug routing & explicit override
+  const researchSlug = c.entryCoverSlug({ id: 5, polished: '# 组会\n今天和导师讨论论文实验' });
+  assert.ok(c.COVER_THEME_POOLS.research.includes(researchSlug));
+  assert.equal(c.entryCoverSlug({ id: 5, coverScenery: 'west-lake', polished: '科研论文' }), 'west-lake');
+
+  // 2) Filmstrip & 4-scale zoom (month/year) + Android back reset
+  c.state.entries = [
+    { id: 12, date: '2026-12-10', polished: '# 十二月\n湖边散步', coverScenery: 'west-lake' },
+    { id: 11, date: '2026-10-08', polished: '# 十月\n第一次科研讨论', coverScenery: 'everest' }
+  ];
+  c.state.moods = { '2026-12-10': '愉快' };
+  c.renderFilmstrip();
+  assert.match(e('filmstripPanel').innerHTML, /film-frame/);
+  assert.match(e('filmstripPanel').innerHTML, /west-lake\.webp/);
+
+  c.setTimelineZoom(2, '2026-12-10');
+  assert.equal(c._timelineZoom, 2);
+  assert.match(e('tlZoomView').innerHTML, /2026 年 12 月/);
+  assert.match(e('tlZoomView').innerHTML, /data-zoom-month="2026-10"/);
+  c.setTimelineZoom(3, '2026-12-10');
+  assert.equal(c._timelineZoom, 3);
+  assert.match(e('tlZoomView').innerHTML, /2026 年/);
+  assert.equal(c.window.__sgHandleBack(), true);
+  assert.equal(c._timelineZoom, 1);
+
+  // 3) Parallel moments switcher
+  c.state.parallelMoments = {
+    label: '过去那些同样的深夜',
+    items: [{ id: 11, date: '2026-10-08', time: '23:16', daysAgo: 63, excerpt: '刚结束一次实验。' }]
+  };
+  c._revisitTab = 'parallel';
+  c.renderParallelMoments();
+  assert.equal(e('parallelBody').hidden, false);
+  assert.match(e('parallelBody').innerHTML, /63 天前的 23:16/);
+
+  // 4) Future letters presets & due banner
+  assert.match(c.futurePresetDate('1m'), /^\d{4}-\d{2}-\d{2}$/);
+  assert.match(c.futurePresetDate('grad'), /^\d{4}-06-20$/);
+  c.state.futureLetters = [{ id: 1, title: '给今天的自己', openDate: '2026-01-01', canOpen: true, openedAt: '', content: '你好' }];
+  c.renderFutureLettersUI();
+  assert.equal(e('dueLetterBanner').hidden, false);
+  assert.match(e('dueLetterText').textContent, /给今天的自己/);
+
+  // 5) Growth renderers: chapters, mind-map SVG, predictions, value-shifts, loops, milestones
+  const panel = mkEl();
+  const children = [];
+  panel.appendChild = ch => children.push(ch);
+  const statusEl = mkEl();
+  c.state.chapters = [{
+    id: 1, title: '初入大学的迷茫', startDate: '2026-09-01', endDate: '2026-09-28',
+    summary: '探索期', keyEvents: ['开学'], recurringConfusions: ['方向'], keyPeople: ['导师'],
+    representativeIds: [11], shifts: '逐渐明晰', openQuestions: ['时间分配']
+  }];
+  c.renderChaptersView(panel, statusEl);
+  assert.ok(children.some(el => /初入大学的迷茫/.test(el.innerHTML)));
+
+  const mmBox = mkEl();
+  const mmDet = mkEl();
+  c.renderMindMapSVG(mmBox, {
+    root: '自我认知',
+    branches: [{ name: '科研发展', topics: [{ name: '研究方向', firstThoughtDate: '2026-10-08', journey: 'a', turningExperience: 'b', tensions: 'c', latestUnderstanding: 'd', refs: [{ id: 11, date: '2026-10-08', quote: '原文' }] }] }]
+  }, mmDet);
+  assert.match(mmBox.innerHTML, /<svg[\s\S]*研究方向/);
+
+  c.renderPredictionsView(panel, { patternNote: '观察', items: [{ sourceId: 11, sourceDate: '2026-10-08', predictionQuote: '老师不会回', outcomeSummary: '回复了', outcomeRefs: [], review: '保持未知', category: 'unknown' }] });
+  c.renderValueShiftsView(panel, [{ topic: '绩点', shiftType: '观点变化', earlier: { id: 11, date: '2026-10-08', quote: 'A' }, later: { id: 12, date: '2026-12-10', quote: 'B' }, contextAnalysis: 'C', alternativeExplanation: 'D' }]);
+  c.renderLoopsView(panel, [{ title: '焦虑循环', steps: ['焦虑', '列计划', '透支'], matchedRefs: [{ id: 11, date: '2026-10-08', quote: 'X' }], counterRefs: [], breakoutNote: '最小任务', leveragePoint: '减计划' }]);
+  c.renderMilestonesView(panel, [{ id: 12, date: '2026-12-10', title: '第一次主动联系导师', note: '值得看见', quote: '原文' }]);
+  assert.ok(children.some(el => /保持未知/.test(el.innerHTML)));
+  assert.ok(children.some(el => /另一种可能/.test(el.innerHTML)));
+  assert.ok(children.some(el => /焦虑循环/.test(el.innerHTML)));
+  assert.ok(children.some(el => /第一次主动联系导师/.test(el.innerHTML)));
+});
+
+test('phase 3: offline IndexedDB vault read, multi-entry dedup outbox, auto-sync, and 401/logout wipe',async()=>{
+  const offlineSrc = fs.readFileSync('static/offline.js', 'utf8');
+  const stores = { vault: new Map(), outbox: new Map() };
+  function fakeReq(result) {
+    const r = { result };
+    setImmediate(() => { if (r.onsuccess) r.onsuccess({ target: r }); });
+    return r;
+  }
+  const fakeIDB = {
+    open() {
+      const dbObj = {
+        objectStoreNames: { contains: () => true },
+        transaction(name) {
+          const map = stores[name];
+          const tx = {
+            objectStore() {
+              return {
+                put(val, key) { const k = key !== undefined ? key : val.request_id; map.set(k, val); return fakeReq(k); },
+                get(key) { return fakeReq(map.get(key)); },
+                getAll() { return fakeReq(Array.from(map.values())); },
+                delete(key) { map.delete(key); return fakeReq(true); },
+                clear() { map.clear(); return fakeReq(true); }
+              };
+            }
+          };
+          return tx;
+        }
+      };
+      return fakeReq(dbObj);
+    }
+  };
+
+  const {context:c, element:e} = harness();
+  c.indexedDB = fakeIDB;
+  vm.runInContext(offlineSrc, c);
+
+  // 1) Save authenticated bootstrap snapshot & boot offline into historical journals
+  await c.saveOfflineVault({ entries: [{ id: 101, date: '2026-12-01', polished: '# 离线可读\n历史正文' }] });
+  assert.equal(stores.vault.get('bootstrap').entries.length, 1);
+  c.state.entries = [];
+  c._authenticated = false;
+  const booted = await c.tryBootFromOfflineVault();
+  assert.equal(booted, true);
+  assert.equal(c._offlineMode, true);
+  assert.equal(c.state.entries[0].id, 101);
+  assert.equal(e('offlineBanner').hidden, false);
+
+  // 2) Queue 2 offline entries with dedup request_id -> render badges -> flush on reconnect
+  await c.enqueueOfflineSubmission({ request_id: 'req-1', raw: '离线第一篇', mode: '', date: '2026-12-27' });
+  await c.enqueueOfflineSubmission({ request_id: 'req-1', raw: '离线第一篇', mode: '', date: '2026-12-27' }); // dedup
+  await c.enqueueOfflineSubmission({ request_id: 'req-2', raw: '离线第二篇', mode: '/快速', date: '2026-12-27' });
+  assert.equal(c._offlineOutbox.length, 2);
+  assert.match(e('offlineOutboxRecord').innerHTML, /☁ 等待同步/);
+
+  const sentIds = [];
+  c.api = async (method, path, body) => {
+    if (path === '/api/process') {
+      sentIds.push(body.request_id);
+      if (body.request_id === 'req-2') throw new Error('暂时超时');
+      return { jobId: 'job-ok-1' };
+    }
+    return [];
+  };
+  c.pollJob = () => {};
+  c.refreshJobs = () => {};
+  c.refreshAll = () => {};
+  const synced = await c.flushOfflineOutbox(true);
+  assert.equal(synced, 1);
+  assert.deepEqual(sentIds.sort(), ['req-1', 'req-2']);
+  // req-1 removed after sync; req-2 retained as failed with retry badge & intact raw
+  assert.equal(c._offlineOutbox.length, 1);
+  assert.equal(c._offlineOutbox[0].request_id, 'req-2');
+  assert.equal(c._offlineOutbox[0].status, 'failed');
+  assert.equal(c._offlineOutbox[0].raw, '离线第二篇');
+  assert.match(e('offlineOutboxRecord').innerHTML, /↻ 重新尝试/);
+
+  // 3) Logout / 401 wipes offline vault completely
+  await c.clearOfflineVault(true);
+  assert.equal(stores.vault.size, 0);
+  assert.equal(stores.outbox.size, 0);
+});
+
+test('phase 4: appearance settings, scenery favorites, solid mode, motion tiers, scroll retention & card action sheet',()=>{
+  const appearanceSrc = fs.readFileSync('static/appearance.js', 'utf8');
+  const nativeSrc = fs.readFileSync('static/native.js', 'utf8');
+  const {context:c, data, element:e} = harness();
+  const rootProps = {};
+  const cls = new Set();
+  c.document.documentElement = { dataset: {}, style: { setProperty(k, v) { rootProps[k] = v; } } };
+  c.document.body.dataset = { pane: 'record' };
+  c.document.body.classList = {
+    add(k){ cls.add(k); }, remove(k){ cls.delete(k); }, contains(k){ return cls.has(k); },
+    toggle(k, f){ if (f === undefined) { if (cls.has(k)) cls.delete(k); else cls.add(k); } else if (f) cls.add(k); else cls.delete(k); }
+  };
+  c.document.addEventListener = () => {};
+  let scrolledTo = null;
+  c.window.scrollY = 340;
+  c.window.scrollTo = (x, y) => { scrolledTo = [x, y]; };
+  vm.runInContext(appearanceSrc, c);
+  vm.runInContext(nativeSrc, c);
+
+  // 1) Theme, opacity, blur, font, size, solid color, motion tier persist & apply
+  c.saveAppearance({ theme: 'dark', bgMode: 'solid', solidColor: '#141D24', cardOpacity: 72, bgBlur: 6, font: 'sans', fontSize: 18, motion: 'off', privacyBlur: true });
+  assert.equal(c.document.documentElement.dataset.theme, 'dark');
+  assert.equal(c.document.documentElement.dataset.motion, 'off');
+  assert.equal(rootProps['--user-card-alpha'], '0.72');
+  assert.equal(rootProps['--user-bg-blur'], '6px');
+  assert.equal(cls.has('bg-solid'), true);
+  assert.equal(c.prefersReducedMotion(), true);
+  assert.equal(JSON.parse(data.get('sg_appearance_v1')).bgBlur, 6);
+
+  // 2) Favorite scenes & filtered pool + daily cadence
+  assert.equal(c.toggleFavoriteScene('kanas-lake'), true);
+  assert.equal(c.isSceneFavorited('kanas-lake'), true);
+  c.saveAppearance({ bgMode: 'favorites', bgCadence: 'daily' });
+  const favPool = c.getFilteredSceneryPool(c.SCENERY_LIST);
+  assert.deepEqual(Array.from(favPool.map(s => s.file)), ['kanas-lake']);
+  assert.equal(c.pickInitialSceneByCadence(favPool).file, 'kanas-lake');
+
+  // 3) Per-tab scroll retention & card action sheet back button dismissal
+  c.rememberPaneScroll('log');
+  c.window.scrollY = 0;
+  c.restorePaneScroll('log');
+  assert.deepEqual(scrolledTo, [0, 340]);
+
+  c.state.entries = [{ id: 21, date: '2026-12-20', polished: '# 测试\n内容' }];
+  c.openCardActionSheet(21);
+  assert.equal(e('cardActionSheet').hidden, false);
+  assert.equal(c.window.__sgHandleBack(), true);
+  assert.equal(e('cardActionSheet').hidden, true);
 });

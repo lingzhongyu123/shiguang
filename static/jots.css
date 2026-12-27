@@ -1,0 +1,293 @@
+/* 随手记、我的摘录、长按句子操作面板、建议后续验证与 AI 理解修正样式。 */
+
+/* ---- 随手记 ---- */
+.quick-notes-fold { padding: 0 18px; }
+.quick-notes-fold summary {
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 50px;
+  font-size: 14.5px;
+  font-weight: 600;
+  list-style: none;
+}
+.quick-notes-fold summary::-webkit-details-marker { display: none; }
+.quick-notes-fold summary::after {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(-45deg);
+  opacity: .55;
+  transition: transform 200ms ease;
+}
+.quick-notes-fold[open] summary::after { transform: rotate(45deg); }
+#quickNotesBrief { margin-left: auto; color: var(--accent); font-size: 13px; font-weight: 600; }
+.quick-notes-body { border-top: 1px solid var(--line); padding: 12px 0 16px; }
+.quick-jot-form {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.quick-jot-form input {
+  flex: 1;
+  min-width: 0;
+  min-height: 40px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  padding: 8px 12px;
+  font-size: 14.5px;
+  background: var(--surface);
+  color: var(--fg);
+}
+.quick-jot-form button { min-height: 40px; white-space: nowrap; }
+.jot-item {
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+}
+.jot-item + .jot-item { margin-top: 8px; }
+.jot-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 4px; }
+.jot-time { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.jot-text { font-size: 14.5px; line-height: 1.65; white-space: pre-wrap; color: var(--fg); }
+.jot-actions { display: flex; align-items: center; justify-content: flex-end; gap: 6px; margin-top: 6px; }
+.jot-del-btn { color: var(--pending); }
+
+.writer-jots-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px max(18px, calc(50% - 320px));
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 12.5px;
+}
+.writer-jots-bar[hidden] { display: none; }
+
+/* ---- 阅读器句子长按选中 & 6 项操作面板 ---- */
+.reader-sent {
+  border-radius: 4px;
+  transition: background-color 160ms ease;
+}
+.reader-sent.is-picked {
+  background: var(--accent-soft);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+.sentence-sheet {
+  position: fixed;
+  left: 50%;
+  bottom: calc(14px + var(--safe-bottom));
+  transform: translateX(-50%);
+  z-index: 42;
+  width: min(460px, calc(100vw - 24px));
+  padding: 14px 16px 16px;
+  border-radius: 22px;
+  background: var(--bg);
+  color: var(--fg);
+  border: 1px solid var(--line);
+  box-shadow: 0 16px 46px rgba(7,21,32,.28);
+  animation: sheet-up 220ms cubic-bezier(.22, 1, .36, 1);
+}
+.sentence-sheet[hidden] { display: none; }
+.sent-sheet-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.sent-sheet-quote {
+  font-family: var(--font-display);
+  font-size: 14px;
+  line-height: 1.6;
+  color: var(--fg);
+  flex: 1;
+}
+.sent-sheet-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px;
+}
+.sent-sheet-grid button {
+  min-height: 40px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--fg);
+  font: 500 13.5px var(--font-body);
+  padding: 8px 10px;
+  cursor: pointer;
+  text-align: center;
+}
+.sent-sheet-grid button.is-accent {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-color: transparent;
+  font-weight: 600;
+}
+.sent-note-wrap {
+  margin-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.sent-note-wrap[hidden] { display: none; }
+.sent-note-wrap textarea {
+  width: 100%;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  padding: 9px 11px;
+  font-size: 14px;
+  background: var(--surface);
+  color: var(--fg);
+}
+
+/* ---- 我的摘录 ---- */
+.hl-item {
+  padding: 13px 14px;
+  border-radius: 14px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+}
+.hl-item + .hl-item { margin-top: 10px; }
+.hl-quote {
+  margin: 0;
+  padding-left: 11px;
+  border-left: 3px solid var(--accent);
+  font-family: var(--font-display);
+  font-size: 15.5px;
+  line-height: 1.75;
+  color: var(--fg);
+}
+.hl-note {
+  margin-top: 8px;
+  padding: 7px 10px;
+  border-radius: 10px;
+  background: var(--bg);
+  font-size: 13.5px;
+  line-height: 1.65;
+  color: var(--fg);
+}
+.hl-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+}
+.hl-foot .hint { margin: 0; font-size: 12px; }
+.hl-actions { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+
+/* ---- 建议后续验证 & AI 理解修正 ---- */
+.reflect-subtabs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+  padding: 4px;
+  margin: 10px 0 12px;
+  border-radius: 13px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+}
+.reflect-subtabs button {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  border-radius: 10px;
+  padding: 8px 6px;
+  font: 500 13.5px var(--font-body);
+  cursor: pointer;
+}
+.reflect-subtabs button[aria-pressed="true"] {
+  background: var(--surface);
+  color: var(--accent);
+  font-weight: 700;
+  box-shadow: 0 1px 4px rgba(10,25,36,.10);
+}
+.audit-card, .corr-card {
+  margin-top: 12px;
+  padding: 14px;
+  border-radius: 15px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+}
+.audit-head, .corr-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+  flex-wrap: wrap;
+}
+.audit-badge {
+  font-size: 12px;
+  font-weight: 600;
+  padding: 3px 10px;
+  border-radius: 999px;
+}
+.audit-badge.is-helped { background: rgba(43,122,83,.15); color: #246a47; }
+.audit-badge.is-limited { background: rgba(196,118,39,.16); color: #9c5915; }
+.audit-badge.is-unverified { background: var(--bg); color: var(--muted); border: 1px solid var(--line); }
+.audit-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13.5px;
+  line-height: 1.7;
+}
+.audit-table th, .audit-table td {
+  padding: 8px 8px;
+  border-top: 1px solid var(--line);
+  vertical-align: top;
+  text-align: left;
+}
+.audit-table th {
+  width: 78px;
+  color: var(--muted);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.audit-quote-btn {
+  display: block;
+  width: 100%;
+  text-align: left;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  color: var(--fg);
+  border-radius: 10px;
+  padding: 7px 10px;
+  margin-top: 5px;
+  font-size: 13px;
+  line-height: 1.6;
+  cursor: pointer;
+}
+.corr-prior {
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--bg);
+  color: var(--muted);
+  font-size: 13.5px;
+  line-height: 1.7;
+  margin-bottom: 8px;
+}
+.corr-revised {
+  padding: 12px 13px;
+  border-radius: 12px;
+  background: var(--accent-soft);
+  color: var(--fg);
+  font-size: 14.5px;
+  line-height: 1.78;
+  border-left: 3px solid var(--accent);
+}
+.corr-ev-group { margin-top: 10px; }
+.corr-ev-title { font-size: 12px; font-weight: 600; color: var(--muted); margin-bottom: 4px; }
+
+/* ---- 首页 4 按钮入口适配 ---- */
+.writer-entry-actions.cols-4 {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}

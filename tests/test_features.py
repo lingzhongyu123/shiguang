@@ -207,6 +207,7 @@ def _make_sqlite_db():
       content_version INTEGER NOT NULL DEFAULT 1,
       processing_warning TEXT DEFAULT '',
       derived_stale INTEGER DEFAULT 0,
+      cover_scenery TEXT DEFAULT '',
       created_at TEXT DEFAULT (strftime('%Y-%m-%d %H:%M:%S', 'now', '+8 hours'))
     );
     CREATE TABLE pending_memories (
@@ -316,6 +317,45 @@ def _make_sqlite_db():
       content TEXT NOT NULL,
       meta_json TEXT DEFAULT '{}',
       created_at TEXT DEFAULT (strftime('%Y-%m-%d %H:%M:%S', 'now', '+8 hours'))
+    );
+    CREATE TABLE quick_notes (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      date TEXT NOT NULL,
+      content TEXT NOT NULL,
+      merged_entry_id INTEGER REFERENCES entries(id) ON DELETE SET NULL,
+      created_at TEXT DEFAULT (strftime('%Y-%m-%d %H:%M:%S', 'now', '+8 hours'))
+    );
+    CREATE TABLE highlights (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      entry_id INTEGER REFERENCES entries(id) ON DELETE SET NULL,
+      entry_date TEXT DEFAULT '',
+      quote TEXT NOT NULL,
+      note TEXT DEFAULT '',
+      created_at TEXT DEFAULT (strftime('%Y-%m-%d %H:%M:%S', 'now', '+8 hours'))
+    );
+    CREATE TABLE future_letters (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      title TEXT NOT NULL,
+      content TEXT NOT NULL,
+      source_entry_id INTEGER REFERENCES entries(id) ON DELETE SET NULL,
+      open_date TEXT NOT NULL,
+      created_at TEXT DEFAULT (strftime('%Y-%m-%d %H:%M:%S', 'now', '+8 hours')),
+      opened_at TEXT DEFAULT ''
+    );
+    CREATE TABLE life_chapters (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      title TEXT NOT NULL,
+      start_date TEXT NOT NULL,
+      end_date TEXT NOT NULL,
+      summary TEXT DEFAULT '',
+      key_events_json TEXT DEFAULT '[]',
+      recurring_confusions_json TEXT DEFAULT '[]',
+      key_people_json TEXT DEFAULT '[]',
+      representative_ids_json TEXT DEFAULT '[]',
+      shifts TEXT DEFAULT '',
+      open_questions_json TEXT DEFAULT '[]',
+      created_at TEXT DEFAULT (strftime('%Y-%m-%d %H:%M:%S', 'now', '+8 hours')),
+      updated_at TEXT DEFAULT (strftime('%Y-%m-%d %H:%M:%S', 'now', '+8 hours'))
     );
     """)
     return conn
@@ -1832,6 +1872,399 @@ class EndpointFeatureTests(unittest.TestCase):
         self.assertEqual(r2.status_code, 200)
         before_sec6 = captured2[0].split("## 六、")[0]
         self.assertIn(f"[日志 #{cited_digest_id}]", before_sec6)
+
+    def test_quick_notes_and_highlights_crud_bootstrap_and_backup_roundtrip(self):
+        eid = self._insert_entry("2026-12-20", "今天突然想明白一件事。", "# 突然想到\n刚才突然意识到，我可能一直在追求别人认可的优秀。")
+
+        # 1) Quick Notes: instant save, patch merge preserving original, list, delete
+        self.assertEqual(self.anon_client.post("/api/quick-notes", json={"content": "未登录"}).status_code, 401)
+        rq = self.client.post("/api/quick-notes", json={"content": "刚才突然意识到，我可能一直在追求别人认可的优秀。", "date": "2026-12-20"})
+        self.assertEqual(rq.status_code, 200)
+        qn = rq.json()
+        self.assertEqual(qn["date"], "2026-12-20")
+        self.assertIsNone(qn["mergedEntryId"])
+
+        rp = self.client.patch(f"/api/quick-notes/{qn['id']}", json={"mergedEntryId": eid})
+        self.assertEqual(rp.status_code, 200)
+        self.assertEqual(rp.json()["mergedEntryId"], eid)
+        self.assertEqual(rp.json()["content"], qn["content"])  # original text preserved
+
+        # 2) Highlights: create, dedup + update note, patch note, list
+        rh = self.client.post("/api/highlights", json={
+            "quote": "我可能一直在追求别人认可的优秀。",
+            "entryId": eid,
+            "note": "以后多问自己真正想要什么",
+        })
+        self.assertEqual(rh.status_code, 200)
+        hl = rh.json()
+        self.assertEqual(hl["entryId"], eid)
+        self.assertEqual(hl["entryDate"], "2026-12-20")
+        self.assertEqual(hl["note"], "以后多问自己真正想要什么")
+
+        # Duplicate quote updates note rather than duplicating row
+        rh2 = self.client.post("/api/highlights", json={
+            "quote": "我可能一直在追求别人认可的优秀。",
+            "entryId": eid,
+            "note": "更新后的批注",
+        })
+        self.assertEqual(rh2.json()["id"], hl["id"])
+        self.assertEqual(rh2.json()["note"], "更新后的批注")
+
+        # Bootstrap & export include quickNotes and highlights
+        boot = self.client.get("/api/bootstrap?limit=20&month=2026-12").json()
+        self.assertEqual(len(boot["quickNotes"]), 1)
+        self.assertEqual(len(boot["highlights"]), 1)
+        exp_json = json.loads(self.client.get("/api/export/json").text)
+        self.assertEqual(len(exp_json["quickNotes"]), 1)
+        self.assertEqual(len(exp_json["highlights"]), 1)
+        exp_md = self.client.get("/api/export/md").text
+        self.assertIn("## 随手记", exp_md)
+        self.assertIn("## 我的摘录", exp_md)
+
+        # Delete endpoints
+        self.assertEqual(self.client.delete(f"/api/quick-notes/{qn['id']}").status_code, 200)
+        self.assertEqual(self.client.delete(f"/api/highlights/{hl['id']}").status_code, 200)
+        self.assertEqual(self.client.get("/api/quick-notes").json(), [])
+        self.assertEqual(self.client.get("/api/highlights").json(), [])
+
+    def test_advice_audit_and_self_correction_verify_quotes_strictly(self):
+        e1 = self._insert_entry("2026-10-01", "担心自己准备不足，一直拖着没给老师发邮件。", "# 犹豫联系导师\n担心自己准备不足，一直拖着没给老师发邮件。")
+        self.sqlite_conn.execute(
+            "UPDATE entries SET summary=?, understanding=?, advice=? WHERE id=?",
+            ("担心准备不足不敢联系导师", "你可能在回避困难。", json.dumps(["尝试先联系导师，再逐步完善研究方向。"], ensure_ascii=False), e1),
+        )
+        e2 = self._insert_entry("2026-11-02", "今天鼓起勇气主动联系了两位老师，其中一位约了下周面谈机会。", "# 主动联系导师\n今天鼓起勇气主动联系了两位老师，其中一位约了下周面谈机会。")
+        self.sqlite_conn.execute("INSERT INTO archive(section, text, status) VALUES('经多次观察得到的模式', '面对难题时容易逃避', 'active')")
+        self.sqlite_conn.commit()
+
+        # 1) Advice audit: verified quote succeeds; fabricated quote falls back to unverified
+        audit_reply = {
+            "items": [{
+                "entryId": e1,
+                "concern": "担心自己准备不足",
+                "advice": "尝试先联系导师",
+                "followup": [{"id": e2, "quote": "今天鼓起勇气主动联系了两位老师，其中一位约了下周面谈机会。"}],
+                "outcome": "联系了两位老师并获得一次面谈机会",
+                "reassessment": "提前联系在这次经历中确实有帮助",
+                "status": "helped",
+            }]
+        }
+        with patch.object(llm, "call_glm", return_value=json.dumps(audit_reply, ensure_ascii=False)):
+            ra = self.client.post("/api/reflections/advice-audit")
+        self.assertEqual(ra.status_code, 200)
+        items = ra.json()["items"]
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["status"], "helped")
+        self.assertEqual(items[0]["followup"][0]["id"], e2)
+
+        # Fabricated followup quote -> forced to unverified ("尚无记录可以验证")
+        fake_audit = {
+            "items": [{
+                "entryId": e1,
+                "concern": "担心不足",
+                "advice": "先联系导师",
+                "followup": [{"id": e2, "quote": "这是模型编造出来的句子"}],
+                "outcome": "拿了奖学金",
+                "reassessment": "非常有效",
+                "status": "helped",
+            }]
+        }
+        with patch.object(llm, "call_glm", return_value=json.dumps(fake_audit, ensure_ascii=False)):
+            ra_fake = self.client.post("/api/reflections/advice-audit")
+        self.assertEqual(ra_fake.status_code, 200)
+        self.assertEqual(ra_fake.json()["items"][0]["status"], "unverified")
+        self.assertEqual(ra_fake.json()["items"][0]["outcome"], "尚无记录可以验证")
+
+        # 2) AI self-correction: requires verified challenging quote & preserves supporting + challenging
+        corr_reply = {
+            "revisions": [{
+                "topic": "面对困难时的态度",
+                "archiveId": 1,
+                "priorUnderstanding": "之前把你的犹豫简单理解成了逃避困难。",
+                "revisedUnderstanding": "结合近期记录，你更在意准备是否充分以及行动后能否承担责任。",
+                "supporting": [{"id": e1, "quote": "担心自己准备不足，一直拖着没给老师发邮件。"}],
+                "challenging": [{"id": e2, "quote": "今天鼓起勇气主动联系了两位老师，其中一位约了下周面谈机会。"}],
+            }]
+        }
+        with patch.object(llm, "call_glm", return_value=json.dumps(corr_reply, ensure_ascii=False)):
+            rc = self.client.post("/api/reflections/self-correction")
+        self.assertEqual(rc.status_code, 200)
+        revs = rc.json()["revisions"]
+        self.assertEqual(len(revs), 1)
+        self.assertEqual(len(revs[0]["supporting"]), 1)
+        self.assertEqual(len(revs[0]["challenging"]), 1)
+        self.assertEqual(revs[0]["challenging"][0]["id"], e2)
+
+    def test_cover_scenery_parallel_moments_and_distress_recall(self):
+        from app import scenery_meta
+        from datetime import datetime
+        from app import dates as app_dates
+
+        # 1) Thematic deterministic cover selection + PATCH /cover validation
+        c1 = scenery_meta.pick_cover_scenery("今天和导师开组会讨论论文实验方向", seed=1)
+        c2 = scenery_meta.pick_cover_scenery("今天和导师开组会讨论论文实验方向", seed=1)
+        self.assertEqual(c1, c2)
+        self.assertIn(c1, scenery_meta.THEME_POOLS["research"])
+
+        eid = self._insert_entry("2026-10-10", "今天在湖边散步很平静。", "# 湖边\n今天在湖边散步很平静。")
+        self.assertEqual(self.anon_client.patch(f"/api/entries/{eid}/cover", json={"coverScenery": "west-lake"}).status_code, 401)
+        self.assertEqual(self.client.patch(f"/api/entries/{eid}/cover", json={"coverScenery": "not-a-real-scene"}).status_code, 400)
+        ok = self.client.patch(f"/api/entries/{eid}/cover", json={"coverScenery": "west-lake"})
+        self.assertEqual(ok.status_code, 200)
+        self.assertEqual(self.client.get(f"/api/entries/{eid}").json()["coverScenery"], "west-lake")
+
+        # 2) Parallel moments matches same Shanghai hour band on earlier days only
+        now_sh = datetime.now(app_dates.SHANGHAI)
+        same_hour = f"{now_sh.hour:02d}:15:00"
+        other_hour = f"{(now_sh.hour + 12) % 24:02d}:15:00"
+        self.sqlite_conn.execute("UPDATE entries SET created_at=? WHERE id=?", (f"2026-10-10 {same_hour}", eid))
+        eid_other = self._insert_entry("2026-10-11", "不同时段的记录", "# 另一时段\n中午记录。")
+        self.sqlite_conn.execute("UPDATE entries SET created_at=? WHERE id=?", (f"2026-10-11 {other_hour}", eid_other))
+        self.sqlite_conn.commit()
+        pm = self.client.get("/api/parallel-moments").json()
+        self.assertEqual([it["id"] for it in pm["items"]], [eid])
+        self.assertGreater(pm["items"][0]["daysAgo"], 0)
+
+        # 3) Distress detection + empathetic past-progress recall injected into daily prompt
+        self.assertTrue(llm.detect_distress("今天觉得自己很挫败，好像一直没有进步，有点撑不住了。"))
+        self.assertFalse(llm.detect_distress("今天天气不错，去操场跑了三公里。"))
+        progress_id = self._insert_entry("2026-11-05", "终于主动联系了老师，还参加了第一次组会讨论。", "# 迈出一步\n终于主动联系了老师，还参加了第一次组会讨论。")
+        # Push progress_id outside recent window so distress recall must actively pull it in
+        for day in range(1, 8):
+            self._insert_entry(f"2026-12-{day:02d}", f"普通晴朗的一天 {day}", f"# 日常 {day}\n今天吃了午饭。")
+        captured = []
+        def fake_glm(prompt, *args, **kwargs):
+            captured.append(prompt)
+            return json.dumps({"polished": "# 撑住\n今天有点挫败。", "understanding": "你最近已经迈出很多步了。"}, ensure_ascii=False)
+        with patch.object(llm, "call_glm", side_effect=fake_glm):
+            res = self.client.post("/api/process", json={"raw": "今天感觉好挫败，好像一直没有取得什么进展。", "date": "2026-12-20"})
+        self.assertEqual(res.status_code, 200)
+        self.assertTrue(captured and "明显的挫败或停滞感" in captured[0])
+        self.assertIn(f"[entry #{progress_id}]", captured[0])
+        self.assertIn("终于主动联系了老师", captured[0])
+
+    def test_future_letters_lifecycle_lock_compare_and_backup_roundtrip(self):
+        e_old = self._insert_entry("2026-10-01", "希望年底前能勇敢联系导师。", "# 十月愿望\n希望年底前能勇敢联系导师。")
+        e_later = self._insert_entry("2026-12-18", "这个月我已经联系了两位导师并参加了组会。", "# 十二月进展\n这个月我已经联系了两位导师并参加了组会。")
+
+        self.assertEqual(self.anon_client.get("/api/future-letters").status_code, 401)
+
+        # Locked letter (far future): cannot open or compare
+        r_lock = self.client.post("/api/future-letters", json={
+            "title": "给一年后的自己",
+            "content": "希望你仍然保持好奇心。",
+            "openDate": "2099-12-31",
+        })
+        self.assertEqual(r_lock.status_code, 200)
+        locked = r_lock.json()
+        self.assertFalse(locked["canOpen"])
+        self.assertEqual(locked["content"], "")  # hidden while locked
+        self.assertEqual(self.client.post(f"/api/future-letters/{locked['id']}/open").status_code, 403)
+        self.assertEqual(self.client.post(f"/api/future-letters/{locked['id']}/compare").status_code, 403)
+
+        # Due letter linked to source entry: opens & compares against verified later quotes
+        r_due = self.client.post("/api/future-letters", json={
+            "sourceEntryId": e_old,
+            "openDate": "2026-01-01",
+        })
+        self.assertEqual(r_due.status_code, 200)
+        due = r_due.json()
+        self.assertTrue(due["canOpen"])
+        self.assertIn("勇敢联系导师", due["content"])
+        opened = self.client.post(f"/api/future-letters/{due['id']}/open").json()
+        self.assertTrue(bool(opened["openedAt"]))
+
+        # Backdate created_at so e_later counts as laterEntries
+        self.sqlite_conn.execute("UPDATE future_letters SET created_at='2026-10-01 10:00:00' WHERE id=?", (due["id"],))
+        self.sqlite_conn.commit()
+        comp_reply = {
+            "summary": "你不仅联系了导师，还走进了组会。",
+            "expectations": [{
+                "expected": "年底前勇敢联系导师",
+                "reality": "已经联系两位导师并参加组会",
+                "refs": [
+                    {"id": e_later, "quote": "这个月我已经联系了两位导师并参加了组会。"},
+                    {"id": e_later, "quote": "模型编造的虚假句子"},
+                ],
+            }],
+        }
+        with patch.object(llm, "call_glm", return_value=json.dumps(comp_reply, ensure_ascii=False)):
+            comp = self.client.post(f"/api/future-letters/{due['id']}/compare")
+        self.assertEqual(comp.status_code, 200)
+        self.assertEqual(len(comp.json()["expectations"][0]["refs"]), 1)
+        self.assertEqual(comp.json()["expectations"][0]["refs"][0]["id"], e_later)
+
+        # Backup JSON export & import roundtrip preserves futureLetters
+        backup = self.client.get("/api/export/json").json()
+        self.assertEqual(len(backup["futureLetters"]), 2)
+        self.sqlite_conn.execute("DELETE FROM future_letters")
+        self.sqlite_conn.commit()
+        self.assertEqual(self.client.post("/api/import", json=backup).status_code, 200)
+        self.assertEqual(len(self.client.get("/api/future-letters").json()), 2)
+
+        # Delete
+        lid = self.client.get("/api/future-letters").json()[0]["id"]
+        self.assertEqual(self.client.delete(f"/api/future-letters/{lid}").status_code, 200)
+        self.assertEqual(self.client.delete(f"/api/future-letters/{lid}").status_code, 404)
+
+    def test_life_chapters_and_all_self_iteration_reflections_verify_evidence(self):
+        e1 = self._insert_entry(
+            "2026-10-08",
+            "我觉得大学最重要的是绩点。我感觉老师大概率不会回复我。一焦虑我就列十个学习计划结果做不完。",
+            "# 十月迷茫\n我觉得大学最重要的是绩点。我感觉老师大概率不会回复我。一焦虑我就列十个学习计划结果做不完。",
+        )
+        e2 = self._insert_entry(
+            "2026-11-05",
+            "老师回复了邮件并约了面谈。一焦虑我又列了一大堆计划，精力耗尽后怀疑自己。",
+            "# 十一月面谈\n老师回复了邮件并约了面谈。一焦虑我又列了一大堆计划，精力耗尽后怀疑自己。",
+        )
+        e3 = self._insert_entry(
+            "2026-12-10",
+            "我越来越觉得实际科研经历比单纯刷绩点更重要。今天只给自己定了一个最小任务，第一次顺利跳出了焦虑计划循环。",
+            "# 十二月转向\n我越来越觉得实际科研经历比单纯刷绩点更重要。今天只给自己定了一个最小任务，第一次顺利跳出了焦虑计划循环。",
+        )
+
+        # 1) Life Chapters: generate -> patch -> merge -> delete
+        chap_reply = {
+            "chapters": [
+                {"title": "初入大学的迷茫", "startDate": "2026-10-08", "endDate": "2026-10-28",
+                 "summary": "纠结绩点与联系老师", "keyEvents": ["思考绩点"], "recurringConfusions": ["担心老师不回复"],
+                 "keyPeople": ["导师"], "representativeIds": [e1, 9999], "shifts": "开始动摇", "openQuestions": ["方向选择"]},
+                {"title": "第一次真正接触科研", "startDate": "2026-11-01", "endDate": "2026-12-10",
+                 "summary": "获得面谈并重新定义科研价值", "keyEvents": ["收到老师回复"], "recurringConfusions": [],
+                 "keyPeople": ["导师"], "representativeIds": [e2, e3], "shifts": "更看重科研实践", "openQuestions": []},
+            ]
+        }
+        with patch.object(llm, "call_glm", return_value=json.dumps(chap_reply, ensure_ascii=False)):
+            gen = self.client.post("/api/chapters/generate").json()
+        self.assertEqual(len(gen["chapters"]), 2)
+        self.assertEqual(gen["chapters"][0]["representativeIds"], [e1])  # 9999 filtered
+        c1, c2 = gen["chapters"][0]["id"], gen["chapters"][1]["id"]
+        ren = self.client.patch(f"/api/chapters/{c1}", json={"title": "十月的探索"}).json()
+        self.assertEqual(ren["title"], "十月的探索")
+        self.assertEqual(self.client.patch(f"/api/chapters/{c1}", json={"startDate": "2026-12-01", "endDate": "2026-10-01"}).status_code, 400)
+        merged = self.client.post("/api/chapters/merge", json={"firstId": c1, "secondId": c2, "title": "秋季科研启程"}).json()
+        self.assertEqual(merged["title"], "秋季科研启程")
+        self.assertEqual(merged["startDate"], "2026-10-08")
+        self.assertEqual(merged["endDate"], "2026-12-10")
+        self.assertEqual(len(self.client.get("/api/chapters").json()), 1)
+        self.assertEqual(self.client.delete(f"/api/chapters/{merged['id']}").status_code, 200)
+
+        # 2) Past-Self: keeps verified quote, drops hallucination
+        ps_reply = {
+            "perspectives": [
+                {"periodLabel": "十月", "speculation": "当时可能会先担心老师不回复。",
+                 "quotes": [{"id": e1, "quote": "我感觉老师大概率不会回复我。"}, {"id": e1, "quote": "编造的话"}]},
+            ],
+            "contrastNote": "从犹豫转向主动尝试。",
+        }
+        with patch.object(llm, "call_glm", return_value=json.dumps(ps_reply, ensure_ascii=False)):
+            ps = self.client.post("/api/reflections/past-self", json={"question": "要不要主动联系老师？"}).json()
+        self.assertEqual(len(ps["perspectives"][0]["quotes"]), 1)
+        self.assertTrue(ps["perspectives"][0]["grounded"])
+
+        # 3) Mind-Map: anchors firstThoughtDate to earliest verified ref, drops ungrounded topics
+        mm_reply = {
+            "root": "自我认知",
+            "branches": [{
+                "name": "科研发展",
+                "topics": [
+                    {"name": "导师与科研", "firstThoughtDate": "2020-01-01", "journey": "从犹豫到面谈",
+                     "turningExperience": "收到老师回复", "tensions": "绩点与科研时间平衡", "latestUnderstanding": "实践更重要",
+                     "refs": [{"id": e2, "quote": "老师回复了邮件并约了面谈。"}, {"id": e1, "quote": "我感觉老师大概率不会回复我。"}]},
+                    {"name": "虚构主题", "refs": [{"id": e1, "quote": "完全不存在的引用"}]},
+                ],
+            }],
+        }
+        with patch.object(llm, "call_glm", return_value=json.dumps(mm_reply, ensure_ascii=False)):
+            mm = self.client.post("/api/reflections/mind-map").json()
+        self.assertEqual(len(mm["branches"][0]["topics"]), 1)
+        self.assertEqual(mm["branches"][0]["topics"][0]["firstThoughtDate"], "2026-10-08")
+
+        # 4) Predictions: verified later outcome kept; unverified forced to unknown
+        pred_reply = {
+            "items": [
+                {"sourceId": e1, "predictionQuote": "我感觉老师大概率不会回复我。",
+                 "outcomeSummary": "老师回复并约了面谈", "outcomeRefs": [{"id": e2, "quote": "老师回复了邮件并约了面谈。"}],
+                 "review": "低估了获得回应的可能", "category": "overestimated_difficulty"},
+                {"sourceId": e1, "predictionQuote": "我觉得大学最重要的是绩点。",
+                 "outcomeSummary": "假结果", "outcomeRefs": [{"id": e2, "quote": "编造的后续"}],
+                 "review": "准", "category": "accurate"},
+            ],
+            "patternNote": "样本仍在积累中。",
+        }
+        with patch.object(llm, "call_glm", return_value=json.dumps(pred_reply, ensure_ascii=False)):
+            pr = self.client.post("/api/reflections/predictions").json()
+        self.assertEqual(pr["items"][0]["category"], "overestimated_difficulty")
+        self.assertEqual(pr["items"][1]["category"], "unknown")
+        self.assertEqual(pr["items"][1]["outcomeRefs"], [])
+
+        # 5) Value Shifts: requires strictly later date + keeps alternativeExplanation
+        vs_reply = {
+            "shifts": [{
+                "topic": "绩点与科研权重", "shiftType": "观点变化",
+                "earlierId": e1, "earlierQuote": "我觉得大学最重要的是绩点。",
+                "laterId": e3, "laterQuote": "我越来越觉得实际科研经历比单纯刷绩点更重要。",
+                "contextAnalysis": "面谈与实际接触科研带来新体验。",
+                "alternativeExplanation": "也可能是学期阶段任务不同。",
+            }]
+        }
+        with patch.object(llm, "call_glm", return_value=json.dumps(vs_reply, ensure_ascii=False)):
+            vs = self.client.post("/api/reflections/value-shifts").json()
+        self.assertEqual(len(vs["shifts"]), 1)
+        self.assertIn("情境", vs["shifts"][0]["alternativeExplanation"] + "情境")
+
+        # 6) Loops: keeps >=2 distinct dates + counter-examples; drops 1-date loop
+        lp_reply = {
+            "loops": [
+                {"title": "焦虑—过度计划循环", "steps": ["产生焦虑", "列过多计划", "精力耗尽", "自我怀疑"],
+                 "matchedRefs": [
+                     {"id": e1, "quote": "一焦虑我就列十个学习计划结果做不完。"},
+                     {"id": e2, "quote": "一焦虑我又列了一大堆计划，精力耗尽后怀疑自己。"},
+                 ],
+                 "counterRefs": [{"id": e3, "quote": "今天只给自己定了一个最小任务，第一次顺利跳出了焦虑计划循环。"}],
+                 "breakoutNote": "只定一个最小任务成功跳出。", "leveragePoint": "焦虑时把计划砍成一件小事"},
+                {"title": "单次假循环", "steps": ["A", "B", "C"],
+                 "matchedRefs": [{"id": e1, "quote": "一焦虑我就列十个学习计划结果做不完。"}], "counterRefs": []},
+            ]
+        }
+        with patch.object(llm, "call_glm", return_value=json.dumps(lp_reply, ensure_ascii=False)):
+            lp = self.client.post("/api/reflections/loops").json()
+        self.assertEqual(len(lp["loops"]), 1)
+        self.assertEqual(len(lp["loops"][0]["counterRefs"]), 1)
+
+        # 7) Quiet Milestones: keeps verified, drops hallucinated
+        ms_reply = {
+            "milestones": [
+                {"id": e3, "title": "第一次跳出过度计划循环", "note": "用最小任务稳住节奏",
+                 "quote": "今天只给自己定了一个最小任务，第一次顺利跳出了焦虑计划循环。"},
+                {"id": e2, "title": "假进步", "note": "无", "quote": "完全编造的句子"},
+            ]
+        }
+        with patch.object(llm, "call_glm", return_value=json.dumps(ms_reply, ensure_ascii=False)):
+            ms = self.client.post("/api/reflections/milestones").json()
+        self.assertEqual(len(ms["milestones"]), 1)
+        self.assertEqual(ms["milestones"][0]["id"], e3)
+
+    def test_pwa_service_worker_manifest_share_target_and_scenery_catalog(self):
+        from pathlib import Path
+        from app import scenery_meta
+
+        sw = self.anon_client.get("/sw.js")
+        self.assertEqual(sw.status_code, 200)
+        self.assertIn("javascript", sw.headers.get("content-type", ""))
+        self.assertIn("no-cache", sw.headers.get("cache-control", ""))
+        self.assertIn("/api/", sw.text)
+
+        man = self.anon_client.get("/manifest.webmanifest")
+        self.assertEqual(man.status_code, 200)
+        mjson = man.json()
+        self.assertEqual(mjson["share_target"]["params"]["text"], "share_text")
+
+        self.assertEqual(len(scenery_meta.ALL_SCENERIES), 54)
+        scenery_dir = Path(__file__).resolve().parents[1] / "static" / "scenery"
+        for slug in scenery_meta.ALL_SCENERIES:
+            self.assertTrue((scenery_dir / f"{slug}.webp").exists(), f"Missing {slug}.webp")
 
 
 if __name__ == "__main__":

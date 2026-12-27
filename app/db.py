@@ -31,6 +31,7 @@ CREATE TABLE IF NOT EXISTS entries (
   prompt_version TEXT DEFAULT '',
   model TEXT DEFAULT '',
   content_version INTEGER NOT NULL DEFAULT 1,
+  cover_scenery TEXT DEFAULT '',
   created_at TEXT DEFAULT (to_char(now() AT TIME ZONE 'Asia/Shanghai', 'YYYY-MM-DD HH24:MI:SS'))
 );
 CREATE TABLE IF NOT EXISTS pending_memories (
@@ -131,6 +132,45 @@ CREATE TABLE IF NOT EXISTS chat_messages (
   meta_json TEXT DEFAULT '{}',
   created_at TEXT DEFAULT (to_char(now() AT TIME ZONE 'Asia/Shanghai', 'YYYY-MM-DD HH24:MI:SS'))
 );
+CREATE TABLE IF NOT EXISTS quick_notes (
+  id INTEGER GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  date TEXT NOT NULL,
+  content TEXT NOT NULL,
+  merged_entry_id INTEGER REFERENCES entries(id) ON DELETE SET NULL,
+  created_at TEXT DEFAULT (to_char(now() AT TIME ZONE 'Asia/Shanghai', 'YYYY-MM-DD HH24:MI:SS'))
+);
+CREATE TABLE IF NOT EXISTS highlights (
+  id INTEGER GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  entry_id INTEGER REFERENCES entries(id) ON DELETE SET NULL,
+  entry_date TEXT DEFAULT '',
+  quote TEXT NOT NULL,
+  note TEXT DEFAULT '',
+  created_at TEXT DEFAULT (to_char(now() AT TIME ZONE 'Asia/Shanghai', 'YYYY-MM-DD HH24:MI:SS'))
+);
+CREATE TABLE IF NOT EXISTS future_letters (
+  id INTEGER GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  title TEXT NOT NULL,
+  content TEXT NOT NULL,
+  source_entry_id INTEGER REFERENCES entries(id) ON DELETE SET NULL,
+  open_date TEXT NOT NULL,
+  created_at TEXT DEFAULT (to_char(now() AT TIME ZONE 'Asia/Shanghai', 'YYYY-MM-DD HH24:MI:SS')),
+  opened_at TEXT DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS life_chapters (
+  id INTEGER GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  title TEXT NOT NULL,
+  start_date TEXT NOT NULL,
+  end_date TEXT NOT NULL,
+  summary TEXT DEFAULT '',
+  key_events_json TEXT DEFAULT '[]',
+  recurring_confusions_json TEXT DEFAULT '[]',
+  key_people_json TEXT DEFAULT '[]',
+  representative_ids_json TEXT DEFAULT '[]',
+  shifts TEXT DEFAULT '',
+  open_questions_json TEXT DEFAULT '[]',
+  created_at TEXT DEFAULT (to_char(now() AT TIME ZONE 'Asia/Shanghai', 'YYYY-MM-DD HH24:MI:SS')),
+  updated_at TEXT DEFAULT (to_char(now() AT TIME ZONE 'Asia/Shanghai', 'YYYY-MM-DD HH24:MI:SS'))
+);
 """
 
 VECTOR_SCHEMA = """
@@ -182,6 +222,11 @@ MIGRATIONS = [
     "CREATE INDEX IF NOT EXISTS idx_pending_status_id ON pending_memories(status, id DESC)",
     "CREATE INDEX IF NOT EXISTS idx_chat_messages_thread_id ON chat_messages(thread_id, id)",
     "CREATE INDEX IF NOT EXISTS idx_abstinences_active_end ON abstinences(active DESC, end_date DESC, id DESC)",
+    "ALTER TABLE entries ADD COLUMN IF NOT EXISTS cover_scenery TEXT DEFAULT ''",
+    "CREATE INDEX IF NOT EXISTS idx_quick_notes_date_id ON quick_notes(date DESC, id DESC)",
+    "CREATE INDEX IF NOT EXISTS idx_highlights_id ON highlights(id DESC)",
+    "CREATE INDEX IF NOT EXISTS idx_future_letters_open ON future_letters(open_date ASC, id DESC)",
+    "CREATE INDEX IF NOT EXISTS idx_life_chapters_start ON life_chapters(start_date ASC, id ASC)",
 ]
 
 _POOL_LOCK = threading.Lock()
@@ -372,6 +417,7 @@ def entry_to_dict(row, *, for_backup=False):
         "warning": row.get("processing_warning") or "",
         "derivedStale": bool(row.get("derived_stale")),
         "contentVersion": int(row.get("content_version") or 1),
+        "coverScenery": row.get("cover_scenery") or "",
     }
 
 
@@ -425,6 +471,75 @@ def goal_to_dict(row):
     return {"id": row["id"], "title": row["title"], "description": row["description"],
             "status": row["status"], "progress": row["progress"],
             "deadline": row["deadline"], "createdAt": row["created_at"]}
+
+
+def quick_note_to_dict(row):
+    if isinstance(row, psycopg2.extras.DictRow):
+        row = dict(row)
+    return {
+        "id": int(row["id"]),
+        "date": row["date"] or "",
+        "content": row["content"] or "",
+        "mergedEntryId": row.get("merged_entry_id"),
+        "createdAt": row["created_at"] or "",
+    }
+
+
+def highlight_to_dict(row):
+    if isinstance(row, psycopg2.extras.DictRow):
+        row = dict(row)
+    return {
+        "id": int(row["id"]),
+        "entryId": row.get("entry_id"),
+        "entryDate": row.get("entry_date") or "",
+        "quote": row["quote"] or "",
+        "note": row.get("note") or "",
+        "createdAt": row["created_at"] or "",
+    }
+
+
+def future_letter_to_dict(row, today=""):
+    if isinstance(row, psycopg2.extras.DictRow):
+        row = dict(row)
+    open_date = row["open_date"] or ""
+    can_open = (not today) or (open_date <= today)
+    opened_at = row.get("opened_at") or ""
+    return {
+        "id": int(row["id"]),
+        "title": row["title"] or "",
+        "content": row["content"] if can_open else "",
+        "sourceEntryId": row.get("source_entry_id"),
+        "openDate": open_date,
+        "createdAt": row["created_at"] or "",
+        "openedAt": opened_at,
+        "canOpen": can_open,
+    }
+
+
+def chapter_to_dict(row):
+    if isinstance(row, psycopg2.extras.DictRow):
+        row = dict(row)
+    def _jlist(key):
+        try:
+            v = json.loads(row.get(key) or "[]")
+            return v if isinstance(v, list) else []
+        except Exception:
+            return []
+    return {
+        "id": int(row["id"]),
+        "title": row["title"] or "",
+        "startDate": row["start_date"] or "",
+        "endDate": row["end_date"] or "",
+        "summary": row.get("summary") or "",
+        "keyEvents": _jlist("key_events_json"),
+        "recurringConfusions": _jlist("recurring_confusions_json"),
+        "keyPeople": _jlist("key_people_json"),
+        "representativeIds": _jlist("representative_ids_json"),
+        "shifts": row.get("shifts") or "",
+        "openQuestions": _jlist("open_questions_json"),
+        "createdAt": row.get("created_at") or "",
+        "updatedAt": row.get("updated_at") or "",
+    }
 
 
 SECTION_CAPS = {"长期背景": 15, "当前目标": 10, "长期偏好": 10,
