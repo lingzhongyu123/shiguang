@@ -229,7 +229,8 @@ def _make_sqlite_db():
       confidence REAL,
       last_verified TEXT DEFAULT '',
       status TEXT DEFAULT 'active',
-      review_needed INTEGER DEFAULT 0
+      review_needed INTEGER DEFAULT 0,
+      revisions TEXT NOT NULL DEFAULT '[]'
     );
     CREATE TABLE jobs (
       id TEXT PRIMARY KEY,
@@ -630,6 +631,33 @@ class EndpointFeatureTests(unittest.TestCase):
         self.assertNotIn("旧隐藏目标不应该被注入", prompt)
         self.assertNotIn("# 我的活跃目标", prompt)
         self.assertIn("本人确认的档案目标", prompt)
+
+    def test_revision_during_deactivation_requires_review_after_reactivating(self):
+        eid = self._insert_entry("2026-12-01", "我在北京", "我在北京")
+        self.sqlite_conn.execute(
+            "INSERT INTO archive(section,text,source_entries,status) VALUES(?,?,?,?)",
+            ("长期背景", "我在北京", json.dumps([eid]), "deprecated"))
+        self.sqlite_conn.commit()
+        self.assertEqual(self.client.patch(f"/api/entries/{eid}", json={"polished": "我在上海"}).status_code, 200)
+        self.assertEqual(self.client.post("/api/archive/1/status", json={"status": "active"}).status_code, 200)
+        item = self.client.get("/api/profile").json()["items"][0]
+        self.assertTrue(item["reviewNeeded"])
+        self.assertFalse(item["inPrompt"])
+
+    def test_period_reprocess_follows_edited_body_instead_of_model_rewrite(self):
+        a = self._insert_entry("2026-12-01", "我不想退组", "我不想退组")
+        b = self._insert_entry("2026-12-02", "聊了课题", "聊了课题")
+        eid = self._insert_entry("2026-12-03", "", "旧月报", mode="/月总结")
+        revised = f"> 「我不想退组」 2026-12-01 [日志 #{a}]"
+        self.assertEqual(self.client.patch(f"/api/entries/{eid}", json={"polished": revised}).status_code, 200)
+        self.assertEqual(self.client.get(f"/api/entries/{eid}").json()["polished"], revised)
+        rewritten = json.dumps({"polished": f"> 「聊了课题」 [日志 #{b}]"}, ensure_ascii=False)
+        with patch.object(llm, "call_glm", return_value=rewritten):
+            job = self.client.post(f"/api/entries/{eid}/reprocess").json()["jobId"]
+        self.assertEqual(self.client.get("/api/jobs/" + job).json()["status"], "done")
+        entry = self.client.get(f"/api/entries/{eid}").json()
+        self.assertEqual(entry["polished"], revised)
+        self.assertEqual([ref["id"] for ref in entry["adviceRefs"]], [a])
 
     def test_reprocess_revised_entry_updates_derived_flags_archive_and_guards_race(self):
         ref_id = self._insert_entry("2026-11-15", "十一月讨论", "# 十一月讨论\n组会后有些犹豫。")
@@ -1135,6 +1163,49 @@ class EndpointFeatureTests(unittest.TestCase):
         self.assertEqual(page1[0]["events"][0]["title"], "事件 5")
         self.assertEqual(page2[0]["events"][0]["title"], "事件 3")
 
+    def test_month_filter_and_conflicting_edit(self):
+        old = self._insert_entry("2025-12-31", "早", "早")
+        self._insert_entry("2026-01-01", "晚", "晚")
+        month = self.client.get("/api/entries?month=2025-12").json()
+        self.assertEqual([item["id"] for item in month], [old])
+        self.assertEqual(self.client.get("/api/entries?month=2025-13").status_code, 400)
+        path = f"/api/entries/{old}"
+        request = {"polished": "这次修订", "contentVersion": month[0]["contentVersion"]}
+        self.assertEqual(self.client.patch(path, json=request).status_code, 200)
+        self.assertEqual(self.client.patch(path, json=dict(request, polished="另一设备旧稿")).status_code, 409)
+        self.assertEqual(self.client.get(path).json()["polished"], "这次修订")
+
+    def test_archive_revisions_kept_out_of_prompts_and_restored_with_sources(self):
+        from tools.restore_check import verify_restore_equivalence
+        eid = self._insert_entry("2026-11-01", "这次我想换个方法", "这次我想换个方法")
+        self.sqlite_conn.execute(
+            "INSERT INTO archive(section,text,source_entries,review_needed) VALUES('长期偏好','旧的理解',?,1)",
+            (json.dumps([eid]),))
+        self.sqlite_conn.commit()
+        profile = self.client.get("/api/profile").json()
+        self.assertFalse(profile["items"][0]["inPrompt"])
+        aid = profile["items"][0]["id"]
+        path = f"/api/archive/{aid}"
+        for _ in range(2):
+            self.client.post(path + "/verify", json={"text": "新的理解"}).raise_for_status()
+        for status in ("deprecated", "active"):
+            self.client.post(path + "/status", json={"status": status}).raise_for_status()
+        with db.db() as conn:
+            prompt = db.archive_sections(conn, for_prompt=True)
+        self.assertEqual(prompt["sections"]["长期偏好"], ["新的理解"])
+        self.assertNotIn("旧的理解", str(prompt))
+        backup = self.client.get("/api/export/json").json()
+        history = backup["profile"]["items"][0]["revisions"]
+        self.assertEqual([v["text"] for v in history], ["旧的理解", "新的理解", "新的理解"])
+        self.assertEqual(history[-1]["status"], "deprecated")
+        self.sqlite_conn.executescript("DELETE FROM entries; DELETE FROM archive;")
+        restored = []
+        for _ in range(2):
+            self.client.post("/api/import", json=backup).raise_for_status()
+            restored.append(self.client.get("/api/export/json").json())
+        self.assertNotEqual(restored[0]["entries"][0]["id"], eid)
+        verify_restore_equivalence(backup, *restored)
+
     def test_entries_sorted_by_journal_date_desc_so_backdated_lands_in_past_month(self):
         e_dec_early = self._insert_entry("2026-12-06", "今天第一篇", "# 今天一\n第一篇")
         e_nov_backdated = self._insert_entry("2026-11-05", "补写上个月", "# 上个月\n补记")
@@ -1609,6 +1680,7 @@ class EndpointFeatureTests(unittest.TestCase):
 
         r = self.client.get("/api/bootstrap?limit=20&month=2026-12")
         self.assertEqual(r.status_code, 200)
+        self.assertIn("no-store", r.headers["cache-control"])
         d = r.json()
         for key in ("profile", "entries", "hasMoreEntries", "pending", "events", "moods", "calendar", "abstinence", "jobs", "chats", "revisit"):
             self.assertIn(key, d)

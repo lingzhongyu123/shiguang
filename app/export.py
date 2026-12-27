@@ -14,6 +14,16 @@ def to_markdown(data):
         items = data["profile"]["sections"].get(s) or []
         L += (["- " + x for x in items] if items else ["(暂无)"])
         L.append("")
+    changed = [item for item in data["profile"].get("items", []) if item.get("revisions")]
+    if changed:
+        L += ["## 画像沿革", ""]
+        for item in changed:
+            L += ["### " + item["section"], ""]
+            for version in [*item["revisions"], item]:
+                status = "（停用）" if version.get("status") == "deprecated" else ""
+                when = version.get("updated") or version.get("lastVerified") or "日期未记录"
+                L.append(f"- {when} {version['text']}{status}")
+            L.append("")
     L += ["## 待审核记忆", ""]
     L += (["- [%s] %s" % (p["cat"], p["text"]) for p in data["pending"] if p.get('status', 'pending') == 'pending'] or ["(无)"])
     L += ["", "## 未完成记录原文", ""]

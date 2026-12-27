@@ -1,0 +1,116 @@
+#profileView {
+  --profile-note: color-mix(in srgb, var(--fg) 68%, var(--muted));
+  overflow-wrap: anywhere;
+}
+#profileView h2 { font-size: 19px; }
+#profileView .hint { color: var(--profile-note); font-weight: 400; }
+.profile-history {
+  border-block: 1px solid var(--line);
+  margin-block: 10px 18px;
+}
+.profile-history > summary {
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.6;
+  margin: 0;
+  padding: 9px 0;
+}
+.profile-history > summary .hint { margin-left: 6px; }
+.profile-history-item {
+  border-top: 1px solid var(--line);
+  padding: 8px 0;
+}
+.profile-history-item > summary {
+  margin: 0;
+  padding-block: 3px;
+}
+.profile-history-title {
+  display: inline-block;
+  vertical-align: top;
+  max-width: calc(100% - 24px);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  font-size: 14px;
+  color: var(--fg);
+}
+.profile-history-item > summary .hint {
+  display: block;
+  margin-left: 20px;
+}
+.profile-versions {
+  list-style: none;
+  margin: 9px 0 4px 6px;
+  padding: 0 0 0 16px;
+  border-left: 1px solid var(--line);
+}
+.profile-versions > li { position: relative; }
+.profile-versions > li:not(.profile-change)::before {
+  content: "";
+  position: absolute;
+  left: -21px;
+  top: 7px;
+  width: 9px;
+  height: 9px;
+  background: var(--surface);
+  border: 1px solid var(--muted);
+  border-radius: 50%;
+}
+.profile-versions > li.current::before {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+.profile-version-label, .profile-version-dates, .profile-change {
+  color: var(--profile-note);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+.profile-version-label { font-weight: 600; }
+.profile-version-label span { margin-left: 5px; font-weight: 400; }
+.current .profile-version-label { color: var(--accent); }
+.profile-versions p { font-size: 14px; margin: 3px 0; }
+.profile-version-dates { display: flex; flex-wrap: wrap; gap: 2px 12px; }
+.profile-change {
+  padding: 11px 0;
+  color: var(--accent);
+}
+.profile-item { padding: 8px 0 3px; }
+.profile-item + .profile-item { border-top: 1px solid var(--line); }
+.profile-item p { margin: 0; }
+.profile-item.inactive p { color: var(--profile-note); text-decoration: line-through; }
+.profile-review { color: var(--pending); font-size: 13px; }
+.profile-sources {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.profile-sources:not(:empty) { margin: 5px 0; }
+.profile-sources .source-link { min-height: 36px; font-weight: 500; }
+.profile-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 6px;
+  font-size: 13px;
+}
+.profile-actions > details[open] { flex-basis: 100%; }
+.profile-actions > details > summary { font-size: inherit; margin: 0; padding: 8px 4px 8px 0; }
+.profile-actions > button {
+  border: 0;
+  padding: 0 7px;
+  min-height: 36px;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  cursor: pointer;
+}
+.profile-actions > button:last-child { color: var(--profile-note); }
+.profile-actions > button:first-of-type { margin-left: auto; }
+.profile-actions > button[data-aret] { color: var(--accent); }
+#profileRevision { font-size: 16px; display: block; line-height: 1.6; }
+#profileRevision + .row { justify-content: flex-end; margin: 8px 0; }
+#profileRevision + .row button { min-height: 40px; }
+#profileView :is(button, summary):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}

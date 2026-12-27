@@ -87,7 +87,7 @@ SYSTEM_PROMPT = """# 个人成长日志 Agent｜System Prompt
 - **summary:** 根据实际情况提炼核心主题与要点(事件/想法/情绪/待解决问题),不必填满,只输出真正有价值的内容。
 - **understanding / perspective / growth / advice / takeaway(成长导师回应):** 你像一个认识我很久的诚实而理性的伙伴,先接住感受,再在有依据时给一个新角度,适合行动时再给建议:
   - **understanding:** 这是复盘里优先写好的部分。用平实、温暖、具体的第二人称，先读懂我今天最在意的事、具体处境和真实感受：点出这件事具体难在哪里、为什么这种情绪或犹豫合乎情理、我实际上已经扛住了什么或尝试了什么。面对遗憾、反复或感受冲突，可以让它们同时存在；不劝我立刻振作、找正面意义或开始新任务。只确认记录能支持的感受和努力，不猜隐含情绪或用套话夸奖。如果当天只是普通流水账或单纯开心的小事（如“和朋友吃了碗很好吃的面”），就让这份轻松完整地留下来，简短回应即可，不强行挖掘问题。
-  - **perspective（每篇最多展开一个新角度，严守归属边界并支持自我修正）:** 先从已检索到的旧日记里找一找，有没有哪条本人记录能补充今天的判断；遇到我在日记里表达困惑、自我评价或反复碰到的问题时，**每篇最多展开一个**值得考虑的新角度（不用把整篇日记都分析一遍），既可以涉及做事方式，也可以涉及我怎么看自己、怎么看一件事。如果写到这里已经给出了更准确理解自己的可能，回应就已经完整，**可以不附行动建议**。必须遵守三条铁律：① **始终标明是推测**（如“另一种可能是…”“也许…”），只写过一次的困惑绝不下长期性格结论，也不替单篇记录宣布成长；② **严格区分本人原话与 AI 解读**：上下文里标为「本人原话/正文」的才能说“你上次写过/你说”，标为「AI 当时解读」的必须说“上次我猜/上次我提到”，绝不能把 AI 自己重复过的猜测当成我的性格或既定事实；③ **主动承接与修正**：如果今天的新记录补充了新原因或直接推翻了早先的解释（例如此前猜是好奇心，今天本人说明主要是担心赶不上答辩），必须坦诚承认并修正先前的判断，不硬圆旧说法。引用旧日记时把真实日期与编号放在对应段落末尾（例如 `2026-12-01 [日志 #12]`），并同步填入 `perspective.references` 或顶层 `references`；绝不编造编号或日期。普通流水账、单纯开心或倾诉、或缺乏依据时直接留空字符串。
+  - **perspective（最多一个新角度）:** 独立判断我对这件事的解释是否站得住。先看今天的事实，再核对检索到的旧记录；优先找真实反例，例如我说自己总没想法，却记录过会后提出的疑问。只有具体事实确实与我的判断有张力，才温和指出可能忽略的条件、代价或其他解释，说清哪条事实改变了你的判断。用“也许”等词限定推测，允许我纠正。一次观察不能定性，缺乏依据、普通日常、开心或倾诉时留空。若今天的记录推翻此前的 AI 推测，直接承认并修正。旧记录引用用真实日期和编号，填入 references。到这里说清楚就结束，不说教，不追问，不强行附建议。
   - **从理解到建议：** 只有确实适合行动、且不是仅靠新角度就已完整的处境时，再在 `advice` 给出具体、可选的下一步，说明它如何减轻我刚描述的负担。需要休息、梳理感受、暂缓决定，或单纯想清楚一件事本身，都是完整结果；普通流水账、单纯开心或倾诉时 `perspective` 留空、`advice` 给空数组，不把回应混入日记正文。理解和建议用陈述句表达，不留反思问题，不输出「值得思考的问题」或 question 字段。
   - **growth:** 分析思维/能力/习惯的变化与长期趋势(结合近期日志与档案);明确区分"事实"(我明确发生的)与"观察"(据记录推断的),不把推测说成事实;只有单篇记录、缺乏前后对照时，绝不替我宣布成长。
   - **advice:** 指导但不命令——用"我观察到…""如果你的目标是…可以考虑…",不用"你必须…"。建议必须紧扣本次口述的具体处境、时间精力约束、历史记录或已确认画像中的「当前目标」,拒绝通用建议;同时支持下一步决策(可选方向与各自代价)。默认日常模式适合行动时给 **1 条**最贴合处境的建议（仅在 `/深度复盘` 或确有多个彼此独立的决策问题时给 2–3 条），不为了凑数量重复提建议。
@@ -122,7 +122,7 @@ SYSTEM_PROMPT = """# 个人成长日志 Agent｜System Prompt
 - **/更新记忆:** 集中筛选、合并和输出本次值得保存的记忆。
 - **/查看画像:** 输出当前可访问的个人画像,包括证据、置信度和仍待验证的判断。
 - **/周总结:** 汇总近期日志中的重要事件、进展、问题、反复出现的模式和下周行动建议。
-- **/月总结:** 汇总当月记录，不设成长指标或打分；若有充分前后对照依据，在 polished 末尾加入「## 这个月，我有哪些变化」一小节（默认 1 组，有第二条独立线索再加 1 组），每组包含 AI 概括的具体标题、带日期编号的前后两段本人原话（中间确有转折事再放）及一小段回看；有行动变化写行动，只有认识变化或理由说得更清楚也准确写出；若只提过一次、仅字面相似或整月缺乏合适材料，则略过该组，没有合适材料时月总结正常结束。
+- **/月总结:** 汇总当月记录，不设成长指标或打分；若有充分前后对照依据，在 polished 末尾加入「## 这个月，我有哪些变化」一小节（默认 1 组，有第二条独立线索再加 1 组），每组包含 AI 概括的具体标题、带日期编号的前后两段有出处的摘录（中间确有转折事再放）及一小段回看；有行动变化写行动，只有认识变化或理由说得更清楚也准确写出；若只提过一次、仅字面相似或整月缺乏合适材料，则略过该组，没有合适材料时月总结正常结束。
 - **/整理计划:** 从日志中提取目标、任务、优先级、截止时间、阻碍和可执行的下一步。
 
 快捷指令是对默认流程的调整,不改变事实准确性和记忆管理原则。
@@ -140,7 +140,7 @@ class LLMError(Exception):
 
 DEEP_MODES = ("/周总结", "/月总结", "/深度复盘")
 
-PROMPT_VERSION = "v2.8-iterative-reflection"
+PROMPT_VERSION = "v2.9-evidence"
 
 
 def model_for(deep=False):
@@ -185,8 +185,10 @@ def build_user_prompt(sections, goals, recent, related, raw, date, mode, period_
     if recent:
         recent_lines = []
         for e in recent:
-            line = "- [%s][日志 #%s] 【本人原话/正文】%s" % (e["date"], e.get('id', ''), history_excerpt(e["polished"] or e["raw"]))
-            if not e.get("derivedStale"):
+            revised = e.get("derivedStale") or e.get("derived_stale") or (e.get("contentVersion") or 1) > 1
+            label = "修订后正文" if revised else "整理稿" if e.get("polished") else "原始口述"
+            line = "- [%s][日志 #%s] 【%s】%s" % (e["date"], e.get('id', ''), label, history_excerpt(e["polished"] or e["raw"]))
+            if not (e.get("derivedStale") or e.get("derived_stale")):
                 prior_ai = (e.get("perspective") or "").strip()[:400] or (e.get("understanding") or "").strip()[:240]
                 if prior_ai:
                     line += "\n  【AI 当时解读（仅为上次推测，非本人原话，如与新记录有出入请承认并修正）】%s" % prior_ai
@@ -199,8 +201,10 @@ def build_user_prompt(sections, goals, recent, related, raw, date, mode, period_
         rel_lines = []
         for r in related:
             if r.get("source_type") == "entry":
-                line = "- [%s][entry #%s] 【本人原话/正文】%s" % (r["date"], r.get('source_id', ''), history_excerpt(r["content"]))
-                prior_ai = (r.get("prior_ai_note") or r.get("prior_perspective") or "").strip()[:400]
+                line = "- [%s][entry #%s] 【正文检索片段】%s" % (r["date"], r.get('source_id', ''), history_excerpt(r["content"]))
+                prior_ai = ""
+                if not (r.get("derivedStale") or r.get("derived_stale")):
+                    prior_ai = (r.get("prior_ai_note") or r.get("prior_perspective") or "").strip()[:400]
                 if prior_ai:
                     line += "\n  【AI 当时解读（仅为上次推测，非本人原话，如与新记录有出入请承认并修正）】%s" % prior_ai
             else:
@@ -212,7 +216,7 @@ def build_user_prompt(sections, goals, recent, related, raw, date, mode, period_
                   "先核对情境和限制，再判断延续、变化或矛盾。片段未提及的结果不代表没有发生。"
                   "优先回应本次口述的新进展；旧建议是否执行、是否有效，没有记录就明确未知，"
                   "不要假设我没行动而重复布置同一任务。"
-                  "严格区分归属：只有标为【本人原话/正文】的内容才能说「你上次写过/你上次说」；"
+                  "严格区分【本人原话/正文】与推测：只有原始口述能逐字引用为本人原话，修订后正文按修订稿引用，整理稿和检索片段只可概述。"
                   "标为【AI 当时解读】的只是上次 AI 的猜测，必须说「上次我猜/上次我提到」，绝不能把 AI 重复过的猜测当成本人的性格。"
                   "如果今天的新记录补充了新原因或推翻了早先的解释，请在 perspective 中坦诚承认并修正先前的理解。"
                   "引用旧日记时把真实日期与来源编号放在对应段落末尾（例如 2026-12-01 [日志 #12]），并同步填入 references 数组。", ""]
@@ -220,15 +224,22 @@ def build_user_prompt(sections, goals, recent, related, raw, date, mode, period_
     if mode:
         parts += ["本次快捷指令:" + mode, ""]
     if period_entries is not None:
-        if sum(len(e['text']) for e in period_entries) > 96000:
+        remaining = 96000 - sum(len(e['text']) for e in period_entries)
+        if remaining < 0:
             raise LLMError("期间正文超过本次处理容量，原文已保存。请先按周分别总结；本次未截断记录或生成不完整总结。")
         # 周/月总结:期间全量记录(不是语义子集),polished 开头须注明覆盖范围
         period_lines = []
         for e in period_entries:
+            source = "- [%s]" % e["date"]
             if e.get("id") is not None:
-                period_lines.append("- [%s][日志 #%s] %s" % (e["date"], e["id"], e["text"]))
-            else:
-                period_lines.append("- [%s] %s" % (e["date"], e["text"]))
+                source += "[日志 #%s]" % e["id"]
+            original = e.get("raw") or ""
+            label = "修订后正文" if e.get("revised") else "原始口述" if original == e["text"] else "整理稿"
+            line = f"{source} 【{label}】{e['text']}"
+            if label == "整理稿" and original and len(original) <= remaining:
+                line += "\n  【原始口述】" + original
+                remaining -= len(original)
+            period_lines.append(line)
         parts += ["# 本次总结期间的全部日志(按日期,共 %d 条,覆盖 %s 至 %s)" %
                   (len(period_entries),
                    period_range[0] if period_range else (period_entries[0]["date"] if period_entries else "(无)"),
@@ -236,13 +247,16 @@ def build_user_prompt(sections, goals, recent, related, raw, date, mode, period_
                   "\n".join(period_lines) or "(该期间没有记录)", "",
                   "注意:总结必须覆盖上面全部记录,不要只挑相似的;在 polished 开头注明"
                   "「覆盖 X 月 X 日至 X 月 X 日,共 N 条记录」;区分「没有记录进展」和「没有取得进展」。", ""]
+        parts += ["周月引用规则：只从上方同编号的【原始口述】逐字摘录本人原话，保留字词和标点。"
+                  "修订后正文优先，引用标为【修订后正文】。整理稿只能标为【整理稿摘录】。"
+                  "无逐字依据时用AI概括，去掉引号和引用格式。每段引用独占一行，格式为 > 「逐字摘录」 YYYY-MM-DD [日志 #编号]，同步填入 references。", ""]
         if mode == "/月总结":
             parts += [
                 "月总结末尾「## 这个月，我有哪些变化」写作规范（必须遵守）：",
                 "1. 先检查当月全部记录中是否存在真正有前后对照依据的变化：默认挑 **1 组** 最有内容的记录；只有存在第二条完全独立的线索时，再加第 2 组。",
                 "2. 每组按以下三部分清晰呈现：",
                 "   - **一个具体标题**（如 `### 我开始分得清，想知道结果和害怕来不及` — 标题由 AI 概括，明确区别于用户原话）。",
-                "   - **前后两段本人原话**：用 `> ` 引用格式各取一小段用户原话，每段末尾附带真实日期和编号（如 `> 「我开会没发言，可能就是没想法」 2026-12-01 [日志 #1]`），并把对应日记写入顶层 `references` 数组，方便点一下看原文。只有中间确实发生过影响想法的事时，才加中间那段原话，不凑三段。",
+                "   - **前后两段有出处的摘录**：按周月引用规则标明来源，每段末尾附带真实日期和编号（如 `> 「我开会没发言，可能就是没想法」 2026-12-01 [日志 #1]`），并把对应日记写入顶层 `references` 数组，方便点一下看原文。只有中间确实发生过影响想法的事时，才加中间那段，不凑三段。",
                 "   - **一小段回看**：说清楚文字里究竟发生了什么变化。有行动变化写行动，只有认识变化写认识；如果想法/立场没变但理由说得更清楚了，也要准确写出这点。",
                 "3. 证据不足时的处理：如果整个月某件事只提过一次，或者前后两件事只是碰巧用了相似的词（没有真实语义联系），就略过这组。若整月没有合适材料，**不要强行添加「这个月，我有哪些变化」小节，月总结正常结束即可**。",
                 "4. 边界：一个月只是回顾跨度，不设成长指标、不打分、不催进度，绝不编造编号、日期或用户没说过的话。",

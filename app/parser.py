@@ -457,12 +457,106 @@ def _sanitize_entry_refs_in_text(text, allowed_ids):
     return re.sub(r"[ \t]{2,}", " ", cleaned).strip()
 
 
+_PERIOD_REF = re.compile(r"(?:\[?\d{4}-\d{2}-\d{2}\]?[ \t]*)?" + _ENTRY_REF_RE.pattern, re.I)
+_PERIOD_QUOTE = re.compile(
+    r"(?:(?:【(?:本人原话|原始口述|修订后正文|整理稿摘录)】|(?:本人原话|原话|原文)[：:])[ \t]*)?"
+    r"(?:「[^」\n]+」|『[^』\n]+』|“[^”\n]+”|\"[^\"\n]+\")"
+)
+
+
+def matches_excerpt(quote, text):
+    """只接受连续摘录，拒绝紧贴引文左侧、会反转原意的常见否定词。"""
+    if not quote or not text:
+        return False
+    pos = text.find(quote)
+    while pos >= 0:
+        before = text[max(0, pos - 10):pos].rstrip()
+        if not before.endswith(("不", "没", "没有", "并非", "从未", "并未", "不是", "别", "不再")):
+            return True
+        pos = text.find(quote, pos + 1)
+    return False
+
+
+def _checked_quote(quote, source):
+    """逐字比对同一条日志。修订稿优先，避免把已纠正的旧口述重新当作事实。"""
+    body = source.get("text") or ""
+    if source.get("revised"):
+        if matches_excerpt(quote, body):
+            return f"【修订后正文】「{quote}」"
+    elif matches_excerpt(quote, source.get("raw")):
+        return f"「{quote}」"
+    elif matches_excerpt(quote, body):
+        return f"【整理稿摘录】「{quote}」"
+    return f"【AI转述，原文未核实】{quote}"
+
+
+def check_period_quotes(text, allowed, original_ids=None):
+    """核验总结中的逐字摘录，保留可信来源的日期与可点击编号。"""
+    if original_ids is None:
+        original_ids = {eid: eid for eid in allowed}
+
+    def replace_ref(match):
+        eid = original_ids.get(int(match.group(1)))
+        if eid not in allowed:
+            return ""
+        return f"{allowed[eid].get('date') or ''} [日志 #{eid}]".strip()
+
+    lines = []
+    for line in (text or "").split("\n"):
+        refs = list(_PERIOD_REF.finditer(line))
+        quotes = list(_PERIOD_QUOTE.finditer(line))
+        if not refs and not quotes and not line.lstrip().startswith(">") and "原话" not in line and not any(
+                word in line for word in ("写道", "写过", "你说", "原文：")):
+            lines.append(line)
+            continue
+        if not quotes:
+            # 旧总结可能使用未加引号的 Markdown 引用，或直接写“原话：…”。
+            prefix = re.search(r"(?:本人原话|原话|原文|你写道|你说)[：:]\s*|^\s*>\s*", line)
+            if prefix:
+                end = next((r.start() for r in refs if r.start() >= prefix.end()), len(line))
+                body = re.sub(r"^(?:本人原话|原话|原文)[：:]\s*", "", line[prefix.end():end]).strip()
+                if body and not body.startswith("【AI转述，原文未核实】"):
+                    marker = "> " if prefix.group().lstrip().startswith(">") else ""
+                    line = line[:prefix.start()] + marker + f"「{body}」 " + line[end:]
+                quotes = list(_PERIOD_QUOTE.finditer(line))
+                refs = list(_PERIOD_REF.finditer(line))
+
+        for match in reversed(quotes):
+            # 一行多个来源时只接受紧邻的编号，不从其他日志猜测出处。
+            adjacent = [ref for ref in refs
+                        if ref.start() >= match.end() and not line[match.end():ref.start()].strip()]
+            if not adjacent and len(refs) == 1 and len(quotes) == 1:
+                adjacent = refs
+            eid = original_ids.get(int(adjacent[0].group(1))) if adjacent else None
+            source = allowed.get(eid, {})
+            quote = re.sub(r"^(?:【[^】]+】|(?:本人原话|原话|原文)[：:])\s*", "", match.group(0))[1:-1]
+            checked = _checked_quote(quote, source)
+            line = line[:match.start()] + checked + line[match.end():]
+
+        line = _PERIOD_REF.sub(replace_ref, line).rstrip()
+        if "【AI转述，原文未核实】" in line:
+            line = re.sub(r"^\s*>\s*", "", line)
+        lines.append(line)
+    return "\n".join(lines)
+
+
 def verify_advice_refs(parsed, allowed_entries):
     """仅保留确实在本次检索上下文(recent/related/period)中出现过的日志引用，并填写真实日期。"""
-    if not parsed or parsed.get("mode") == "/只润色" or parsed.get("format") in ("raw", "recovered", "legacy"):
-        parsed["adviceRefs"] = []
+    if not parsed:
         return []
     allowed = allowed_entries or {}
+    period = parsed.get("mode") in ("/周总结", "/月总结")
+    if period and parsed.get("format") != "raw":
+        parsed["polished"] = check_period_quotes(parsed.get("polished"), allowed)
+    if period and parsed.get("format") in ("recovered", "legacy"):
+        # 打捞出的正文也需要保留可复核的编号；不信任模型残缺的 references 数组。
+        inline = dict.fromkeys(int(m.group(1)) for m in _ENTRY_REF_RE.finditer(parsed["polished"]))
+        parsed["adviceRefs"] = [{"id": eid, "date": allowed[eid].get("date", ""),
+                                 "title": allowed[eid].get("title", "")} for eid in inline if eid in allowed]
+        return parsed["adviceRefs"]
+    if parsed.get("mode") == "/只润色" or parsed.get("format") in ("raw", "recovered", "legacy"):
+        parsed["adviceRefs"] = []
+        return []
     allowed_ids = set(allowed.keys())
     candidates = []
     for ref in parsed.get("adviceRefsRaw") or []:
@@ -470,13 +564,14 @@ def verify_advice_refs(parsed, allowed_entries):
         if eid is not None:
             candidates.append(eid)
     text_fields = ["understanding", "perspective", "growth"]
-    if parsed.get("mode") in ("/周总结", "/月总结"):
+    if period:
         text_fields.insert(0, "polished")
     for field in text_fields:
         val = parsed.get(field) or ""
         for m in _ENTRY_REF_RE.finditer(val):
             candidates.append(int(m.group(1)))
-        parsed[field] = _sanitize_entry_refs_in_text(val, allowed_ids)
+        if field != "polished":
+            parsed[field] = _sanitize_entry_refs_in_text(val, allowed_ids)
     cleaned_advice = []
     for item in parsed.get("advice") or []:
         for m in _ENTRY_REF_RE.finditer(item):

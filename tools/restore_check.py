@@ -24,6 +24,14 @@ def verify_restore_equivalence(backup, first, second):
                 for m in data['profile'].get('items', [])}
     assert signatures(backup) == signatures(first), 'Memory evidence mismatch'
 
+    def revisions(data):
+        entries = {e['id']: _entry_sig(e) for e in data['entries']}
+        return {(m['section'], m['text']): [
+            (v['section'], v['text'], v['status'], v['updated'], v['lastVerified'],
+             [entries[i] for i in v['sources'] if i in entries]) for v in m.get('revisions', [])]
+                for m in data['profile'].get('items', []) if m.get('revisions')}
+    assert revisions(backup) == revisions(first) == revisions(second), 'Profile revision history mismatch'
+
     def review_flags(data):
         return {(m['section'], m['text']): bool(m.get('reviewNeeded'))
                 for m in data['profile'].get('items', [])}

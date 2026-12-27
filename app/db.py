@@ -53,7 +53,8 @@ CREATE TABLE IF NOT EXISTS archive (
   confidence REAL,
   last_verified TEXT DEFAULT '',
   status TEXT DEFAULT 'active',
-  review_needed BOOLEAN DEFAULT FALSE
+  review_needed BOOLEAN DEFAULT FALSE,
+  revisions TEXT NOT NULL DEFAULT '[]'
 );
 CREATE TABLE IF NOT EXISTS jobs (
   id TEXT PRIMARY KEY,
@@ -169,6 +170,7 @@ MIGRATIONS = [
     "ALTER TABLE entries ADD COLUMN IF NOT EXISTS advice_refs TEXT DEFAULT '[]'",
     "ALTER TABLE entries ADD COLUMN IF NOT EXISTS content_version INTEGER NOT NULL DEFAULT 1",
     "ALTER TABLE archive ADD COLUMN IF NOT EXISTS review_needed BOOLEAN DEFAULT FALSE",
+    "ALTER TABLE archive ADD COLUMN IF NOT EXISTS revisions TEXT NOT NULL DEFAULT '[]'",
     "ALTER TABLE jobs ADD COLUMN IF NOT EXISTS target_entry_id INTEGER",
     "ALTER TABLE jobs ADD COLUMN IF NOT EXISTS expected_version INTEGER",
     "ALTER TABLE jobs ADD COLUMN IF NOT EXISTS worker_id TEXT DEFAULT ''",
@@ -341,9 +343,13 @@ def rows_to_dicts(cur):
     return [dict(r) for r in cur.fetchall()]
 
 
-def entry_to_dict(row):
+def entry_to_dict(row, *, for_backup=False):
     if isinstance(row, psycopg2.extras.DictRow):
         row = dict(row)
+    if row.get("derived_stale") and not for_backup:
+        # 修订后只展示当前正文。原始分析仍保留在库中和 JSON 备份中。
+        row = dict(row, summary="", understanding="", perspective="", growth="", takeaway="",
+                   advice="[]", advice_refs="[]", mempack="[]", profile_delta="", evidence="")
     try:
         advice_refs = json.loads(row.get("advice_refs") or "[]")
         if not isinstance(advice_refs, list):
@@ -439,15 +445,29 @@ def _prompt_sort_key(section, item):
     return (sources_n, conf, verified, iid)
 
 
+def save_archive_revision(cur, row):
+    """调用方持有这条档案的行锁。历史版本只供本人回看，不进入模型上下文。"""
+    history = json.loads(row["revisions"] or "[]")
+    history.append({
+        "section": row["section"], "text": row["text"], "status": row["status"] or "active",
+        "updated": row["updated"] or "", "lastVerified": row["last_verified"] or "",
+        "sources": list(row["source_entries"] or []),
+    })
+    cur.execute("UPDATE archive SET revisions=%s WHERE id=%s",
+                (json.dumps(history, ensure_ascii=False), row["id"]))
+
+
 def archive_sections(conn, for_prompt=False):
     """for_prompt=True 时只取 active 且按节优先级限量(Context Builder 预算)。"""
     sections = {s: [] for s in config.SECTIONS}
     items = []
     updated = ""
     with conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cur:
+        history_column = "" if for_prompt else ", revisions"
         cur.execute("SELECT id, section, text, updated, source_entries, confidence,"
-                    " last_verified, status, review_needed FROM archive ORDER BY id")
+                    " last_verified, status, review_needed" + history_column + " FROM archive ORDER BY id")
         for row in cur.fetchall():
+            row = dict(row)
             item = {
                 "id": row["id"],
                 "section": row["section"],
@@ -460,6 +480,8 @@ def archive_sections(conn, for_prompt=False):
                 "reviewNeeded": bool(row.get("review_needed")),
                 "inPrompt": False,
             }
+            if not for_prompt:
+                item["revisions"] = json.loads(row["revisions"] or "[]")
             items.append(item)
             if item["updated"] and item["updated"] > updated:
                 updated = item["updated"]
@@ -467,7 +489,8 @@ def archive_sections(conn, for_prompt=False):
     section_stats = {}
     for s in config.SECTIONS:
         active_items = [it for it in items if it["section"] == s and it["status"] == "active"]
-        prioritized = sorted(active_items, key=lambda it: _prompt_sort_key(s, it), reverse=True)
+        verified = [it for it in active_items if not it["reviewNeeded"]]
+        prioritized = sorted(verified, key=lambda it: _prompt_sort_key(s, it), reverse=True)
         cap = SECTION_CAPS[s]
         selected_ids = {it["id"] for it in prioritized[:cap]}
         for it in items:
@@ -479,7 +502,7 @@ def archive_sections(conn, for_prompt=False):
             sections[s] = [it["text"] for it in active_items]
         section_stats[s] = {
             "active": len(active_items),
-            "inPrompt": min(len(active_items), cap),
+            "inPrompt": len(selected_ids),
             "cap": cap,
         }
     return {"sections": sections, "items": items, "updated": updated, "sectionStats": section_stats}

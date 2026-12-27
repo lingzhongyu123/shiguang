@@ -4,21 +4,25 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>拾光 · 个人成长日志</title>
-<meta name="theme-color" content="#F7F5F1">
+<meta name="theme-color" content="#203945">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="拾光">
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="apple-touch-icon" href="/icon192.png">
 <link rel="icon" type="image/png" href="/icon192.png">
-<link rel="stylesheet" href="/style.css?v=38">
+<link rel="stylesheet" href="/style.css?v=39">
+<link rel="stylesheet" href="/reflections.css?v=1">
+<link rel="stylesheet" href="/profile-history.css?v=1">
+<link rel="stylesheet" href="/shell.css?v=1">
 </head>
-<body>
+<body data-pane="record">
+<div class="launch" id="launch" role="status"><img src="/icon192.png" width="64" height="64" alt="">拾光</div>
 
 <!-- 登录 -->
 <div id="loginPane" class="card" hidden>
   <h1>拾光</h1>
-  <div class="sub">记录今天,也理解长期的自己</div>
+  <div class="sub">记录今天，读懂一路走来的自己</div>
   <label class="fld" for="pwd">访问密码</label>
   <input type="password" id="pwd" autocomplete="current-password">
   <button class="btn" id="btnLogin" style="width:100%">进入</button>
@@ -27,28 +31,39 @@
 
 <div class="page" id="app" hidden>
 <header class="app" id="sceneryHeader">
-  <button type="button" class="scenery-next" id="btnScenery">换张风景</button>
-  <h1>拾光</h1>
-  <div class="sub" id="greet"></div>
-  <a class="scenery-credit" id="sceneryCredit" target="_blank" rel="noopener noreferrer" hidden></a>
+  <div><h1 id="pageTitle">拾光</h1><div class="sub" id="greet"></div></div>
+  <div class="app-tools">
+    <button type="button" id="btnCalendarPanel" aria-controls="calendarCard" aria-expanded="false" aria-label="心情日历" title="心情日历"></button>
+    <button type="button" id="btnSearchPanel" aria-controls="searchCard" aria-expanded="false" aria-label="搜索日志" title="搜索日志"></button>
+    <button type="button" id="btnScenery" aria-label="换张风景" title="换张风景"></button>
+    <button type="button" id="btnSettings" aria-haspopup="dialog" aria-label="更多选项" title="更多选项"></button>
+  </div>
 </header>
 
 <!-- 记录 -->
 <section id="pane-record" class="pane">
-  <div class="card streak-card" id="streakCard"></div>
   <div class="card revisit" id="revisitCard" hidden>
-    <div class="row"><h2 id="revisitTitle">那年今日</h2><button type="button" class="btn ghost small" id="btnRevisitNext">换一条</button></div>
-    <p class="hint" id="revisitDate"></p>
+    <div class="row"><div><h2 id="revisitTitle">那年今日</h2><p class="hint" id="revisitDate"></p></div><button type="button" class="btn ghost small" id="btnRevisitNext">换一条</button></div>
     <p id="revisitExcerpt" aria-live="polite"></p>
-    <button type="button" class="btn ghost small source-link" id="btnRevisitOpen" data-source="">查看原日志</button>
+    <div class="row">
+      <button type="button" class="btn ghost small source-link" id="btnRevisitOpen" data-source="">查看原日志</button>
+      <button type="button" class="btn small ghost" id="btnRevisitLater">后来呢</button>
+    </div>
   </div>
   <div class="card composer">
     <div class="row" style="justify-content:space-between;align-items:center">
       <h2><label for="inRaw">记一笔</label></h2>
-      <button type="button" class="btn ghost small" id="btnVoice">🎙 语音输入</button>
+      <div class="writer-tools">
+        <button type="button" class="btn ghost small" id="btnVoice"><span>语音输入</span></button>
+        <button type="button" id="btnWriteFocus" aria-label="全屏写作" title="全屏写作" aria-pressed="false"></button>
+      </div>
     </div>
     <p class="hint" id="voiceStatus" hidden aria-live="polite"></p>
-    <textarea id="inRaw" rows="4" inputmode="text" placeholder="说一段，或点上方语音输入，或粘贴备忘录里的文字……"></textarea>
+    <textarea id="inRaw" rows="4" inputmode="text" placeholder="今天，想记住什么？"></textarea>
+    <div class="writer-footer">
+      <span id="draftStatus"></span>
+      <button class="btn small" type="button" id="btnWriteDone">完成编辑</button>
+    </div>
     <div class="composer-options">
       <div>
         <label class="fld" for="inMode">处理模式</label>
@@ -71,11 +86,11 @@
     </div>
     <p class="hint" id="modeHint" hidden></p>
     <div class="composer-actions">
-      <button class="btn ghost" id="btnNoteImport">导入 TXT/MD（可多选）</button>
+      <button class="btn ghost" id="btnNoteImport" title="导入 TXT 或 Markdown 文件，可多选">导入文字</button>
       <input type="file" id="fileNoteImport" accept=".txt,.md,text/plain,text/markdown" multiple hidden>
       <button class="btn" id="btnProcess">提交并处理</button>
     </div>
-    <p class="hint" id="procHint">通常约 30–60 秒。原文保存后可以离开，稍后回来查看。</p>
+    <p class="hint" id="procHint" role="status">原文保存后就可以离开，稍后回来读复盘。</p>
   </div>
   <div class="card batch-import-card" id="batchImportCard" hidden>
     <div class="row" style="justify-content:space-between;align-items:center">
@@ -112,11 +127,20 @@
     </div>
   </div>
   <div class="card" id="unfinishedBox" hidden></div>
+  <details class="card streak-fold">
+    <summary>自律记录<span id="streakBrief"></span></summary>
+    <div class="streak-card" id="streakCard"></div>
+  </details>
 </section>
 
 <!-- 日志 -->
 <section id="pane-log" class="pane" hidden>
-  <div class="card cal-card" id="calendarCard">
+  <div id="journalViews" role="group" aria-label="日志视图">
+    <button type="button" id="btnJournalView" aria-pressed="true">日志时间轴</button>
+    <button type="button" id="btnTopicView" aria-pressed="false">思想演变</button>
+  </div>
+  <section id="storyPanel" aria-label="思想演变" hidden></section>
+  <div class="card cal-card" id="calendarCard" hidden>
     <div class="cal-head">
       <button type="button" class="btn ghost small" id="btnCalPrev" aria-label="上个月">‹</button>
       <strong id="calMonthLabel"></strong>
@@ -134,16 +158,16 @@
         <button type="button" class="btn ghost small" id="btnMoodClear" hidden>清除心情</button>
       </div>
       <div class="mood-picker" id="moodPicker" role="group" aria-label="每日心情自评">
-        <button type="button" class="mood-btn" data-mood="低落">😞 低落</button>
-        <button type="button" class="mood-btn" data-mood="烦躁">😣 烦躁</button>
-        <button type="button" class="mood-btn" data-mood="平静">😐 平静</button>
-        <button type="button" class="mood-btn" data-mood="愉快">🙂 愉快</button>
-        <button type="button" class="mood-btn" data-mood="兴奋">😄 兴奋</button>
+        <button type="button" class="mood-btn" data-mood="低落"><span aria-hidden="true">😞</span>低落</button>
+        <button type="button" class="mood-btn" data-mood="烦躁"><span aria-hidden="true">😣</span>烦躁</button>
+        <button type="button" class="mood-btn" data-mood="平静"><span aria-hidden="true">😐</span>平静</button>
+        <button type="button" class="mood-btn" data-mood="愉快"><span aria-hidden="true">🙂</span>愉快</button>
+        <button type="button" class="mood-btn" data-mood="兴奋"><span aria-hidden="true">😄</span>兴奋</button>
       </div>
     </div>
   </div>
 
-  <div class="card search-card" id="searchCard">
+  <div class="card search-card" id="searchCard" hidden>
     <div class="row search-row">
       <input type="text" id="searchQuery" placeholder="搜索全部历史日志（空格分隔多词）" style="flex:1">
       <button type="button" class="btn small" id="btnSearch">搜索</button>
@@ -158,17 +182,6 @@
   </div>
 
   <div id="logList"></div>
-  <div class="card">
-    <span class="chip acc" style="margin:0 0 6px">数据自主</span>
-    <div class="row">
-      <a class="btn ghost small" href="/api/export/md" download>导出 Markdown</a>
-      <a class="btn ghost small" href="/api/export/json" download>导出 JSON</a>
-      <button class="btn ghost small" id="btnImport">导入备份</button>
-      <button class="btn danger small" id="btnLogout">退出登录</button>
-    </div>
-    <p class="hint" style="margin:8px 0 0">数据存在服务器数据库,同时请定期导出副本留存。</p>
-  </div>
-  <input type="file" id="fileImport" accept=".json" hidden>
 </section>
 
 <!-- 对话 -->
@@ -222,7 +235,7 @@
       <div class="chat-messages" id="chatMessages">
         <div class="chat-welcome" id="askWelcome">
           <div class="chat-welcome-title">和拾光随便聊聊</div>
-          <p class="hint" style="margin:4px 0 12px">想聊什么都可以——闲聊、吐槽、梳理想法、查过去或问建议，我会结合你的核心记忆档案、重要事件与历史日志回答。只读不改写记录。</p>
+          <p class="hint" style="margin:4px 0 12px">可以从最近的心事聊起，也可以翻翻以前的日记。对话不会改动原文。</p>
           <div class="row ask-chips" id="askChips">
             <button type="button" class="btn ghost small" data-ask-chip="随便聊聊我最近的状态吧，你觉得我这阵子怎么样？">聊聊近况</button>
             <button type="button" class="btn ghost small" data-ask-chip="结合你对我的了解，我最近最值得专注的一件事是什么？">结合记忆聊方向</button>
@@ -286,7 +299,21 @@
   <button data-pane="profile">画像</button>
 </nav>
 <div class="toast" id="toast"></div>
+<dialog id="appMenu" aria-labelledby="menuTitle">
+  <div class="row"><h2 id="menuTitle">更多选项</h2><button type="button" id="btnCloseMenu" aria-label="关闭菜单" autofocus></button></div>
+  <div class="menu-items">
+    <a href="/api/export/md" download>导出 Markdown 日记</a>
+    <a href="/api/export/json" download>导出 JSON 备份</a>
+    <button type="button" id="btnImport">导入 JSON 备份</button>
+    <button type="button" id="btnLogout">退出登录</button>
+  </div>
+  <p>日记保存在服务器上，建议定期导出备份。</p>
+  <a id="sceneryCredit" target="_blank" rel="noopener noreferrer" hidden></a>
+</dialog>
+<input type="file" id="fileImport" accept=".json" hidden>
 
-<script src="/app.js?v=49"></script>
+<script src="/app.js?v=50"></script>
+<script src="/reflections.js?v=1"></script>
+<script src="/shell.js?v=1"></script>
 </body>
 </html>

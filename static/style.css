@@ -10,7 +10,6 @@
   --scenery-tl-rail: rgba(58, 90, 128, .35);
   --scenery-input: rgba(255, 255, 255, .48);
   --scenery-muted: #4d5863;
-  --scenery-shade: rgba(247, 245, 241, .15);
   --fg: #2A3140;
   --muted: #8A8F99;
   --accent: #3A5A80;
@@ -36,7 +35,6 @@
     --scenery-tl-rail: rgba(133, 170, 203, .38);
     --scenery-input: rgba(25, 29, 36, .49);
     --scenery-muted: #bac3ce;
-    --scenery-shade: rgba(25, 29, 36, .22);
     --fg: #E9E6DF;
     --muted: #949CA8;
     --accent: #85AACB;
@@ -276,7 +274,7 @@ button:not(:disabled):active { transform: scale(.96); opacity: .85; }
 
 /* 平滑滚动与页面切换 */
 html { scroll-behavior: smooth; }
-.pane { animation: paneIn .2s ease both; }
+.pane { animation: paneIn .2s ease backwards; }
 @keyframes paneIn { from { opacity: 0; transform: translateX(8px); } to { opacity: 1; transform: none; } }
 
 /* 折叠条目之间的间距节奏 */
@@ -333,14 +331,6 @@ textarea:focus, input:focus, select:focus { outline: none; box-shadow: 0 0 0 3px
 .journal-response h3 { font-size: 16px; margin: 10px 0 6px; }
 .journal-response h3:first-child { margin-top: 0; }
 
-#app::before {
-  content: "";
-  position: fixed;
-  inset: 0;
-  z-index: -1;
-  background: linear-gradient(transparent, var(--scenery-shade)), var(--scenery, none) center / cover no-repeat;
-  pointer-events: none;
-}
 #app.with-scenery .card {
   background: var(--scenery-card);
   border-color: transparent;
@@ -349,42 +339,6 @@ textarea:focus, input:focus, select:focus { outline: none; box-shadow: 0 0 0 3px
 #app.with-scenery .card .hint { color: var(--scenery-muted); }
 #app.with-scenery :is(textarea, input[type="text"], input[type="date"], select) {
   background: var(--scenery-input);
-}
-#sceneryHeader {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  justify-content: flex-end;
-  min-height: clamp(180px, 50vw, 300px);
-  padding: 16px;
-  padding-top: calc(16px + env(safe-area-inset-top, 0px));
-  border: 0;
-  border-radius: 0 0 14px 14px;
-  background: linear-gradient(180deg, transparent 43%, rgba(13, 24, 30, .68) 100%),
-    var(--scenery, none) center / cover no-repeat, #33474c;
-  color: #fff;
-  text-shadow: 0 1px 3px rgba(0, 0, 0, .75);
-}
-#sceneryHeader h1 { font-size: clamp(32px, 8vw, 46px); line-height: 1.25; letter-spacing: .06em; }
-#sceneryHeader .sub { color: #f6f5f0; }
-.scenery-credit { color: #fff; font-size: 12px; text-underline-offset: 3px; padding-block: 3px; margin-top: 2px; align-self: flex-start; }
-.scenery-next {
-  position: absolute;
-  top: calc(8px + env(safe-area-inset-top, 0px));
-  right: 12px;
-  min-height: 44px;
-  padding: 0 12px;
-  border: 1px solid rgba(255, 255, 255, .4);
-  border-radius: 22px;
-  background: rgba(22, 34, 38, .64);
-  color: white;
-  font: inherit;
-  font-size: 13px;
-  cursor: pointer;
-}
-.scenery-next:focus-visible, .scenery-credit:focus-visible {
-  outline: 2px solid white;
-  outline-offset: 2px;
 }
 
 /* ---- 紧凑情绪月历 ---- */
@@ -426,13 +380,13 @@ textarea:focus, input:focus, select:focus { outline: none; box-shadow: 0 0 0 3px
 }
 .cal-mood-bar { margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--line); }
 .cal-mood-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 6px; }
-.mood-picker { display: flex; gap: 6px; flex-wrap: wrap; }
+.mood-picker { display: grid; grid-template-columns: repeat(5,minmax(0,1fr)); gap: 5px; }
+.mood-btn span { display: block; font-size: 21px; line-height: 1.45; }
 .mood-btn {
-  flex: 1 1 auto;
-  min-height: 36px;
-  padding: 4px 8px;
+  min-height: 56px;
+  padding: 4px 2px;
   border: 1px solid var(--line);
-  border-radius: 99px;
+  border-radius: 13px;
   background: var(--bg);
   color: var(--fg);
   font-family: var(--font-body);
@@ -1296,3 +1250,94 @@ button, .btn, .tabs button, .cal-day, .mood-btn, .tl-card, summary {
     background: #1E242E;
   }
 }
+
+/* 月份跳转与沉浸阅读 */
+.tl-month-tools {
+  margin: 0 0 10px;
+  font-size: 13px;
+}
+.tl-month-tools input {
+  min-width: 0;
+  width: 155px;
+  padding: 6px 9px;
+  color: var(--fg);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font: inherit;
+  font-size: 16px;
+}
+.tl-month-tools label, .tl-month-tools .hint {
+  color: var(--fg);
+}
+.tl-month-tools .hint:empty { display: none; }
+.tl-bar, .tl-bar-right { flex-wrap: wrap; }
+.tl-bar-right .btn { white-space: nowrap; }
+
+body.reading-open { overflow: hidden; }
+body.reading-open #pane-log { animation: none; }
+body.reading-open #journalViews,
+body.reading-open #storyPanel,
+body.reading-open #navTabs,
+body.reading-open #sceneryHeader,
+body.reading-open #pane-log > :not(#logList),
+#logList.is-reading > :not(.tl-shell, #tlReaderWrap),
+#logList.is-reading :is(.tl-track, .tl-swipe-hint, #btnTimelineShowAll) {
+  display: none;
+}
+#logList.is-reading {
+  position: fixed;
+  inset: 0;
+  z-index: 12;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  background: var(--bg);
+  padding: 0 16px calc(36px + env(safe-area-inset-bottom, 0px));
+}
+#logList.is-reading .tl-shell {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  max-width: 680px;
+  margin: 0 auto;
+  padding: calc(9px + env(safe-area-inset-top, 0px)) 0 8px;
+  background: var(--bg);
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+}
+#logList.is-reading .tl-bar { padding: 0; }
+#logList.is-reading .tl-nav { display: flex; }
+#logList.is-reading .tl-bar-right .btn { min-height: 40px; }
+#logList.is-reading .tl-nav-btn { min-width: 36px; font-size: 20px; }
+#logList.is-reading #tlReaderWrap {
+  max-width: 680px;
+  margin: 0 auto;
+  touch-action: pan-y pinch-zoom;
+}
+#logList.is-reading .card.tl-reader {
+  padding: 24px 0;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  backdrop-filter: none;
+}
+#logList.is-reading .tl-reader-title { font-size: 24px; line-height: 1.5; }
+#logList.is-reading .journal-text {
+  font-family: var(--font-display);
+  font-size: 18px;
+  line-height: 2;
+  letter-spacing: .025em;
+}
+#logList.is-reading .tl-reader details > .hint,
+#logList.is-reading .journal-response {
+  color: var(--fg);
+  font-size: 16px;
+  line-height: 1.9;
+}
+#logList.is-reading .tl-reader > :not(.tl-reader-head,.review-notice,.ebody,details),
+#logList.is-reading .journal-actions,
+#logList.is-reading .review-notice button { display: none; }
+#logList.is-reading .tl-reader-head { margin: 2px 0 18px; padding: 0 0 16px; }
+#logList.is-reading .tl-reader > details { padding: 12px 0; color: var(--muted); }
+#logList [data-edit-status] { color: var(--fg); }

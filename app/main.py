@@ -15,7 +15,7 @@ from fastapi.responses import PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import auth, config, db, export, llm, parser, dates
+from . import auth, config, db, export, llm, parser, dates, reflections
 
 BOOT_ID = uuid.uuid4().hex[:16]
 _lease_stop = threading.Event()
@@ -70,6 +70,7 @@ async def lifespan(_app):
 
 
 app = FastAPI(title="拾光", lifespan=lifespan)
+app.include_router(reflections.router)
 app.add_middleware(GZipMiddleware, minimum_size=600)
 
 
@@ -79,7 +80,9 @@ async def cache_headers(request, call_next):
     resp = await call_next(request)
     ct = resp.headers.get("content-type", "")
     path = request.url.path
-    if "text/html" in ct:
+    if path.startswith("/api/") and "no-store" not in resp.headers.get("Cache-Control", ""):
+        resp.headers["Cache-Control"] = "private, no-store"
+    elif "text/html" in ct:
         resp.headers["Cache-Control"] = "no-cache"
     elif path.startswith("/scenery/") or path in ("/icon192.png", "/icon512.png"):
         resp.headers["Cache-Control"] = "public, max-age=2592000, immutable"
@@ -113,7 +116,8 @@ def search_related(conn, query_vec, top_k=5, exclude_entry=None):
          " AND ((LEFT(e.content, 200)=LEFT(BTRIM(COALESCE(NULLIF(en.polished,''),en.raw,'')),200)"
          " AND RIGHT(e.content, 200)=RIGHT(BTRIM(COALESCE(NULLIF(en.polished,''),en.raw,'')),200))"
          " OR e.content=LEFT(COALESCE(NULLIF(en.polished,''),en.raw,''),2000)))"
-         " OR (e.source_type='memory' AND ar.status='active')) "
+         " OR (e.source_type='memory' AND ar.status='active'"
+         " AND NOT COALESCE(ar.review_needed, FALSE) AND e.content=ar.text)) "
          "AND (%s IS NULL OR e.source_id != %s OR e.source_type != 'entry') "
          "ORDER BY dist LIMIT 50")
     with conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cur:
@@ -632,7 +636,9 @@ def get_job(jid: str):
                     cur.execute("SELECT * FROM events WHERE source_entry=%s"
                                 " ORDER BY importance DESC", (row["entry_id"],))
                     out["entry"] = db.entry_to_dict(e)
-                    out["entry"]["events"] = [db.event_to_dict(r) for r in cur.fetchall()]
+                    out["entry"]["events"] = [] if out["entry"]["derivedStale"] else [
+                        db.event_to_dict(r) for r in cur.fetchall()]
+                    _check_period_display(cur, [out["entry"]])
             return out
 
 
@@ -674,36 +680,17 @@ def _process(jid, body, attempt=0):
         period_entries = None
         if body.mode in ("/周总结", "/月总结"):
             since, until = dates.period_window(body.mode, date)
-            with conn.cursor() as cur:
-                cur.execute("SELECT id, date, polished, raw FROM entries WHERE date >= %s AND date <= %s"
+            with conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cur:
+                cur.execute("SELECT id, date, polished, raw, content_version, derived_stale FROM entries WHERE date >= %s AND date <= %s"
                             " AND COALESCE(NULLIF(mode,''),'') NOT IN ('/周总结','/月总结','/查看画像')"
                             " ORDER BY date, id", (since, until))
-                period_entries = [{"id": r[0], "date": r[1], "text": r[2] or r[3] or ""}
-                                  for r in cur.fetchall()]
+                period_entries = _period_records(cur.fetchall())
 
     prompt = llm.build_user_prompt(sections, [], recent, related,
                                    body.raw.strip(), date, body.mode,
                                    period_entries=period_entries,
                                    period_range=dates.period_window(body.mode, date) if period_entries is not None else None)
-    allowed_entries = {}
-    for e in recent:
-        if e.get("id") is not None:
-            eid = int(e["id"])
-            title = (e.get("polished") or e.get("raw") or "").strip().split("\n")[0][:50]
-            allowed_entries[eid] = {"id": eid, "date": e.get("date") or "", "title": title}
-    for r in related:
-        if r.get("source_type") == "entry" and r.get("source_id") is not None:
-            eid = int(r["source_id"])
-            if eid not in allowed_entries:
-                title = (r.get("content") or "").strip().split("\n")[0][:50]
-                allowed_entries[eid] = {"id": eid, "date": r.get("date") or "", "title": title}
-    if period_entries:
-        for pe in period_entries:
-            if pe.get("id") is not None:
-                eid = int(pe["id"])
-                if eid not in allowed_entries:
-                    title = (pe.get("text") or "").strip().split("\n")[0][:50]
-                    allowed_entries[eid] = {"id": eid, "date": pe.get("date") or "", "title": title}
+    allowed_entries = _build_allowed_entries(recent, related, period_entries)
     deep = body.mode in llm.DEEP_MODES
     _job_update(jid, stage="generating", attempt=attempt)
     last_preview = [0.0, '']
@@ -718,7 +705,9 @@ def _process(jid, body, attempt=0):
             last_preview[:] = [time.monotonic(), text]
         except Exception:
             pass  # Preview failure must not discard the final result.
-    reply = llm.call_glm(prompt, deep=deep, on_preview=save_preview, mode=body.mode)  # LLMError 由 _run_process 记入 jobs
+    # 总结引用需等完整段落和来源编号齐备后才能展示。
+    preview = save_preview if period_entries is None else None
+    reply = llm.call_glm(prompt, deep=deep, on_preview=preview, mode=body.mode)  # LLMError 由 _run_process 记入 jobs
     _job_update(jid, stage="saving", attempt=attempt)
     parsed = parser.parse_json_result(reply, body.raw, date, body.mode)
     parser.verify_advice_refs(parsed, allowed_entries)
@@ -783,6 +772,14 @@ def _process(jid, body, attempt=0):
         return out
 
 
+def _period_records(rows):
+    return [
+        {"id": row["id"], "date": row["date"], "text": row["polished"] or row["raw"] or "",
+         "raw": row["raw"] or "", "revised": bool(row["derived_stale"] or (row["content_version"] or 1) > 1)}
+        for row in rows
+    ]
+
+
 def _build_allowed_entries(recent, related, period_entries=None):
     allowed = {}
     for e in recent:
@@ -800,9 +797,9 @@ def _build_allowed_entries(recent, related, period_entries=None):
         for pe in period_entries:
             if pe.get("id") is not None:
                 eid = int(pe["id"])
-                if eid not in allowed:
-                    title = (pe.get("text") or "").strip().split("\n")[0][:50]
-                    allowed[eid] = {"id": eid, "date": pe.get("date") or "", "title": title}
+                title = (pe.get("text") or "").strip().split("\n")[0][:50]
+                # 同一条也可能在 recent 或 related，引用核验始终使用期间全量记录。
+                allowed[eid] = {**pe, "title": title}
     return allowed
 
 
@@ -854,11 +851,11 @@ def _process_reprocess(jid, eid, expected_version, attempt=0):
         period_entries = None
         if mode in ("/周总结", "/月总结"):
             since, until = dates.period_window(mode, date)
-            with conn.cursor() as cur:
-                cur.execute("SELECT id, date, polished, raw FROM entries WHERE id != %s AND date >= %s AND date <= %s"
+            with conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cur:
+                cur.execute("SELECT id, date, polished, raw, content_version, derived_stale FROM entries WHERE id != %s AND date >= %s AND date <= %s"
                             " AND COALESCE(NULLIF(mode,''),'') NOT IN ('/周总结','/月总结','/查看画像')"
                             " ORDER BY date, id", (eid, since, until))
-                period_entries = [{"id": r[0], "date": r[1], "text": r[2] or r[3] or ""} for r in cur.fetchall()]
+                period_entries = _period_records(cur.fetchall())
 
     prompt = llm.build_user_prompt(
         sections, [], recent, related, revised_text, date, mode,
@@ -872,6 +869,9 @@ def _process_reprocess(jid, eid, expected_version, attempt=0):
     reply = llm.call_glm(prompt, deep=deep, mode=mode)
     _job_update(jid, stage="saving", attempt=attempt)
     parsed = parser.parse_json_result(reply, revised_text, date, mode)
+    if period_entries is not None:
+        # 重析保留用户正文，引用须对应实际展示的正文。
+        parsed["polished"] = revised_text
     parser.verify_advice_refs(parsed, allowed_entries)
 
     with db.db() as conn:
@@ -920,7 +920,7 @@ def _process_reprocess(jid, eid, expected_version, attempt=0):
                     " VALUES(%s,%s,%s,%s,%s,%s)",
                     (ev["title"], ev["description"], ev["type"], ev.get("date") or date, ev["importance"], eid),
                 )
-            cur.execute("UPDATE archive SET review_needed=TRUE WHERE %s = ANY(source_entries) AND status='active'", (eid,))
+            cur.execute("UPDATE archive SET review_needed=TRUE WHERE %s = ANY(source_entries)", (eid,))
             cur.execute(
                 "UPDATE jobs SET status='done', stage='saving', entry_id=%s, error='',"
                 " updated_at=to_char(now() AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI:SS')"
@@ -953,16 +953,47 @@ _ENTRY_COLS = (
 )
 
 
-def _entries_with_events(conn, limit=500, offset=0, exact_date=""):
+def _check_period_display(cur, entries):
+    """批量复核旧总结及已修改、已删除来源，避免按条额外查询。"""
+    # 人工修订后尚未重新分析的正文应原样返回，不要用已隐藏的旧分析编号改写它。
+    periods = [e for e in entries if e["mode"] in ("/周总结", "/月总结") and not e["derivedStale"]]
+    if not periods:
+        return
+    ids = {ref["id"] for entry in periods for ref in entry["adviceRefs"]
+           if isinstance(ref, dict) and type(ref.get("id")) is int}
+    sources = {}
+    if ids:
+        cur.execute("SELECT id, date, polished, raw, content_version, derived_stale FROM entries"
+                    " WHERE id = ANY(%s) AND COALESCE(mode,'') NOT IN ('/周总结','/月总结','/查看画像')",
+                    (list(ids),))
+        sources = {e["id"]: e for e in _period_records(cur.fetchall())}
+    for entry in periods:
+        refs = {r["id"]: r for r in entry["adviceRefs"] if isinstance(r, dict) and type(r.get("id")) is int}
+        allowed = {eid: sources[eid] for eid in refs if eid in sources}
+        # 备份还原后正文沿用原编号，引用按映射后的日志复核和展示。
+        original_ids = {refs[eid].get("originalId", eid): eid for eid in allowed}
+        entry["polished"] = parser.check_period_quotes(entry["polished"], allowed, original_ids)
+        entry["adviceRefs"] = [
+            {"id": eid, "date": source["date"], "title": source["text"].strip().split("\n")[0][:50]}
+            for eid, source in allowed.items()
+        ]
+
+
+def _entries_with_events(conn, limit=500, offset=0, exact_date="", month="", *, for_backup=False):
     """limit=None 时不截断(备份导出必须全量); 显式列名跳过未用的大字段 llm_reply，减少数据库传输。"""
     with conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cur:
         if exact_date:
             cur.execute(f"SELECT {_ENTRY_COLS} FROM entries WHERE date=%s ORDER BY id DESC", (exact_date,))
+        elif month:
+            cur.execute(f"SELECT {_ENTRY_COLS} FROM entries WHERE date LIKE %s ORDER BY date DESC, id DESC",
+                        (month + "-%",))
         elif limit is not None:
             cur.execute(f"SELECT {_ENTRY_COLS} FROM entries ORDER BY date DESC, id DESC LIMIT %s OFFSET %s", (limit, offset))
         else:
             cur.execute(f"SELECT {_ENTRY_COLS} FROM entries ORDER BY date DESC, id DESC")
-        entries = [db.entry_to_dict(r) for r in cur.fetchall()]
+        entries = [db.entry_to_dict(r, for_backup=for_backup) for r in cur.fetchall()]
+        if not for_backup:
+            _check_period_display(cur, entries)
         if exact_date or limit is not None:
             eids = [e["id"] for e in entries]
             if eids:
@@ -977,7 +1008,7 @@ def _entries_with_events(conn, limit=500, offset=0, exact_date=""):
     for ev in events:
         by_src.setdefault(ev["src"], []).append(ev)
     for e in entries:
-        e["events"] = by_src.get(e["id"], [])
+        e["events"] = [] if e["derivedStale"] and not for_backup else by_src.get(e["id"], [])
     return entries
 
 
@@ -1027,7 +1058,12 @@ def _build_search_snippet(raw, polished, words):
 
 
 @app.get("/api/entries", dependencies=[Depends(auth.require_login)])
-def list_entries(date: str = "", limit: int = 500, offset: int = 0):
+def list_entries(date: str = "", limit: int = 500, offset: int = 0, month: str = ""):
+    if month:
+        if date or not _valid_month(month):
+            raise HTTPException(status_code=400, detail="请单独选择一个月份（YYYY-MM）")
+        with db.db() as conn:
+            return _entries_with_events(conn, month=month)
     if date:
         valid = dates.valid_date(date)
         if not valid:
@@ -1073,7 +1109,7 @@ def search_entries(q: str = "", start: str = "", end: str = "", page: int = 1, p
             cur.execute("SELECT COUNT(*) FROM entries " + where, params)
             total = int(cur.fetchone()[0])
             cur.execute(
-                "SELECT id, date, mode, raw, polished, summary, created_at FROM entries "
+                "SELECT id, date, mode, raw, polished, summary, derived_stale, created_at FROM entries "
                 + where + " ORDER BY date DESC, id DESC LIMIT %s OFFSET %s",
                 params + [page_size, offset],
             )
@@ -1083,7 +1119,7 @@ def search_entries(q: str = "", start: str = "", end: str = "", page: int = 1, p
     for r in rows:
         raw = r["raw"] or ""
         polished = r["polished"] or ""
-        first_line = (polished or raw or r["summary"] or "").strip().split("\n")[0]
+        first_line = (polished or raw or _current_summary(r)).strip().split("\n")[0]
         title = re.sub(r"^#{1,6}\s+", "", first_line).strip()[:80] or "(无标题)"
         snippet, match_in = _build_search_snippet(raw, polished, words)
         items.append({
@@ -1140,12 +1176,14 @@ def get_entry(eid: int):
                 raise HTTPException(status_code=404, detail="日志不存在")
             e = db.entry_to_dict(row)
             cur.execute("SELECT * FROM events WHERE source_entry=%s ORDER BY importance DESC", (eid,))
-            e["events"] = [db.event_to_dict(r) for r in cur.fetchall()]
+            e["events"] = [] if e["derivedStale"] else [db.event_to_dict(r) for r in cur.fetchall()]
+            _check_period_display(cur, [e])
             return e
 
 
 class EntryPatch(BaseModel):
     polished: str
+    contentVersion: int | None = None
 
 
 @app.patch("/api/entries/{eid}", dependencies=[Depends(auth.require_login)])
@@ -1158,10 +1196,14 @@ def patch_entry(eid: int, body: EntryPatch):
         with conn.cursor() as cur:
             cur.execute(
                 "UPDATE entries SET polished=%s,derived_stale=TRUE,content_version=COALESCE(content_version,1)+1"
-                " WHERE id=%s RETURNING id", (text, eid))
+                " WHERE id=%s AND COALESCE(content_version,1)=COALESCE(%s,content_version,1) RETURNING id",
+                (text, eid, body.contentVersion))
             if not cur.fetchone():
+                cur.execute("SELECT 1 FROM entries WHERE id=%s", (eid,))
+                if cur.fetchone():
+                    raise HTTPException(status_code=409, detail="这篇日志已有更新，请重新打开并核对草稿。")
                 raise HTTPException(status_code=404, detail="日志不存在")
-            cur.execute("UPDATE archive SET review_needed=TRUE WHERE %s = ANY(source_entries) AND status='active'", (eid,))
+            cur.execute("UPDATE archive SET review_needed=TRUE WHERE %s = ANY(source_entries)", (eid,))
         conn.commit()
         if db.vector_ok():
             try:
@@ -1278,7 +1320,7 @@ def confirm_pending(pid: int, body: ConfirmBody):
         raise HTTPException(status_code=400, detail="归类不合法")
     with db.db() as conn:
         with conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cur:
-            cur.execute("SELECT * FROM pending_memories WHERE id=%s AND status='pending'", (pid,))
+            cur.execute("SELECT * FROM pending_memories WHERE id=%s AND status='pending' FOR UPDATE", (pid,))
             row = cur.fetchone()
             if not row:
                 raise HTTPException(status_code=404, detail="待审核记忆不存在")
@@ -1296,7 +1338,7 @@ def confirm_pending(pid: int, body: ConfirmBody):
             existing = None
             rebuild_vec = False
             if body.merge_archive_id is not None:
-                cur.execute("SELECT id, source_entries FROM archive WHERE id=%s AND status='active'",
+                cur.execute("SELECT * FROM archive WHERE id=%s AND status='active' FOR UPDATE",
                             (body.merge_archive_id,))
                 target = cur.fetchone()
                 if not target:
@@ -1304,6 +1346,9 @@ def confirm_pending(pid: int, body: ConfirmBody):
                 srcs = list(target["source_entries"] or [])
                 if row["src_entry"] and row["src_entry"] not in srcs:
                     srcs.append(row["src_entry"])
+                if (target["text"] != row["text"] or target["section"] != body.cat
+                        or srcs != list(target["source_entries"] or [])):
+                    db.save_archive_revision(cur, target)
                 cur.execute(
                     "UPDATE archive SET section=%s, text=%s, source_entries=%s, last_verified=%s,"
                     " status='active', review_needed=FALSE,"
@@ -1314,7 +1359,7 @@ def confirm_pending(pid: int, body: ConfirmBody):
                 aid = target["id"]
                 rebuild_vec = True
             else:
-                cur.execute("SELECT id, source_entries FROM archive WHERE section=%s AND text=%s",
+                cur.execute("SELECT * FROM archive WHERE section=%s AND text=%s FOR UPDATE",
                             (body.cat, row["text"]))
                 existing = cur.fetchone()
                 # Semantic similarity cannot prove equivalence (especially negation).
@@ -1324,7 +1369,10 @@ def confirm_pending(pid: int, body: ConfirmBody):
                     srcs = list(existing["source_entries"] or [])
                     if row["src_entry"] and row["src_entry"] not in srcs:
                         srcs.append(row["src_entry"])
-                    cur.execute("UPDATE archive SET source_entries=%s, last_verified=%s,status='active',review_needed=FALSE WHERE id=%s",
+                    if srcs != list(existing["source_entries"] or []) or existing["status"] != "active":
+                        db.save_archive_revision(cur, existing)
+                    cur.execute("UPDATE archive SET source_entries=%s, last_verified=%s,status='active',review_needed=FALSE,"
+                                " updated=to_char(now() AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI:SS') WHERE id=%s",
                                 (srcs, today, existing["id"]))
                     aid = existing["id"]
                 else:
@@ -1368,12 +1416,17 @@ def set_archive_status(aid: int, body: ArchiveStatusBody):
     if body.status not in ("active", "deprecated"):
         raise HTTPException(status_code=400, detail="状态不合法")
     with db.db() as conn:
-        with conn.cursor() as cur:
+        with conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cur:
+            cur.execute("SELECT * FROM archive WHERE id=%s FOR UPDATE", (aid,))
+            old = cur.fetchone()
+            if not old:
+                raise HTTPException(status_code=404, detail="记忆不存在")
+            if old["status"] == body.status:
+                return {"ok": True}
+            db.save_archive_revision(cur, old)
             cur.execute("UPDATE archive SET status=%s,"
                         " updated=to_char(now() AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI:SS')"
                         " WHERE id=%s", (body.status, aid))
-            if cur.rowcount == 0:
-                raise HTTPException(status_code=404, detail="记忆不存在")
             if body.status == "deprecated" and db.vector_ok():
                 cur.execute("DELETE FROM embeddings WHERE source_type='memory' AND source_id=%s", (aid,))
     return {"ok": True}
@@ -1391,11 +1444,13 @@ def verify_archive_item(aid: int, body: ArchiveVerifyBody):
         raise HTTPException(status_code=400, detail="记忆内容不能为空")
     with db.db() as conn:
         with conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cur:
-            cur.execute("SELECT id, text FROM archive WHERE id=%s", (aid,))
+            cur.execute("SELECT * FROM archive WHERE id=%s FOR UPDATE", (aid,))
             row = cur.fetchone()
             if not row:
                 raise HTTPException(status_code=404, detail="记忆不存在")
             final_text = new_text if new_text is not None else row["text"]
+            if final_text != row["text"]:
+                db.save_archive_revision(cur, row)
             cur.execute(
                 "UPDATE archive SET text=%s, review_needed=FALSE, last_verified=%s,"
                 " updated=to_char(now() AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI:SS')"
@@ -1415,11 +1470,14 @@ def verify_archive_item(aid: int, body: ArchiveVerifyBody):
 
 # ---------- events ----------
 
+_CURRENT_EVENTS = "NOT EXISTS (SELECT 1 FROM entries WHERE id=events.source_entry AND derived_stale)"
+
+
 @app.get("/api/events", dependencies=[Depends(auth.require_login)])
 def list_events():
     with db.db() as conn:
         with conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cur:
-            cur.execute("SELECT * FROM events ORDER BY date DESC, importance DESC LIMIT 500")
+            cur.execute(f"SELECT * FROM events WHERE {_CURRENT_EVENTS} ORDER BY date DESC, importance DESC LIMIT 500")
             return [db.event_to_dict(r) for r in cur.fetchall()]
 
 
@@ -1580,13 +1638,13 @@ def _build_profile(conn):
     by_id = {}
     if all_srcs:
         with conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cur:
-            cur.execute("SELECT id, date, polished, summary FROM entries WHERE id = ANY(%s)", (all_srcs,))
+            cur.execute("SELECT id, date, polished, raw, summary, derived_stale FROM entries WHERE id = ANY(%s)", (all_srcs,))
             by_id = {r["id"]: r for r in cur.fetchall()}
     for item in prof["items"]:
         srcs = item.get("sources") or []
         item["evidence"] = [
             {"id": sid, "date": by_id[sid]["date"],
-             "title": ((by_id[sid]["polished"] or by_id[sid]["summary"] or "")
+             "title": ((by_id[sid]["polished"] or by_id[sid]["raw"] or _current_summary(by_id[sid]))
                        .strip().split("\n")[0][:50])}
             for sid in srcs if sid in by_id]
     return prof
@@ -1621,7 +1679,7 @@ def get_bootstrap(response: Response, limit: int = 60, month: str = "", previous
             jobs = [dict(r) for r in cur.fetchall()]
             cur.execute("SELECT * FROM pending_memories WHERE status='pending' ORDER BY id DESC")
             pending = [db.pending_to_dict(r) for r in cur.fetchall()]
-            cur.execute("SELECT * FROM events ORDER BY date DESC, importance DESC LIMIT 500")
+            cur.execute(f"SELECT * FROM events WHERE {_CURRENT_EVENTS} ORDER BY date DESC, importance DESC LIMIT 500")
             events = [db.event_to_dict(r) for r in cur.fetchall()]
             cur.execute("SELECT date, mood, updated_at FROM daily_moods ORDER BY date DESC")
             mood_items = [db.mood_to_dict(r) for r in cur.fetchall()]
@@ -1704,7 +1762,7 @@ def put_profile(body: ProfileBody):
     now = datetime.now(dates.SHANGHAI).strftime("%Y-%m-%d %H:%M")
     with db.db() as conn:
         with conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cur:
-            cur.execute("SELECT id,section,text,status FROM archive FOR UPDATE")
+            cur.execute("SELECT * FROM archive FOR UPDATE")
             previous = list(cur.fetchall())
             kept = set()
             aids = []
@@ -1713,13 +1771,16 @@ def put_profile(body: ProfileBody):
                     old = next((r for r in previous if r['section'] == sec and r['text'] == item), None)
                     if old:
                         kept.add(old['id'])
-                        cur.execute("UPDATE archive SET status='active' WHERE id=%s", (old['id'],))
+                        if old["status"] != "active":
+                            db.save_archive_revision(cur, old)
+                            cur.execute("UPDATE archive SET status='active',updated=%s WHERE id=%s", (now, old['id']))
                         continue
                     cur.execute("INSERT INTO archive(section,text,updated) VALUES(%s,%s,%s) RETURNING id",
                                 (sec, item, now))
                     aids.append((cur.fetchone()["id"], item))
             for old in previous:
                 if old['id'] not in kept and old['status'] == 'active':
+                    db.save_archive_revision(cur, old)
                     cur.execute("UPDATE archive SET status='deprecated',updated=%s WHERE id=%s", (now, old['id']))
                     if db.vector_ok():
                         cur.execute("DELETE FROM embeddings WHERE source_type='memory' AND source_id=%s", (old['id'],))
@@ -2113,6 +2174,10 @@ def _is_narrow_history_lookup(question):
     return bool(re.search(r"写了什么|记了什么|记录了什么|哪天|哪几天|什么时候|有没有写|查一下|查证|有哪些(?:日记|日志|记录)", question))
 
 
+def _current_summary(row):
+    return "" if row.get("derived_stale") else (row.get("summary") or "")
+
+
 def _select_ask_entries(conn, rows, question, mood_by_date=None, priority_ids=None, max_entries=24, max_chars=40000):
     if not rows:
         return []
@@ -2124,9 +2189,10 @@ def _select_ask_entries(conn, rows, question, mood_by_date=None, priority_ids=No
     prepared = []
     for r in rows:
         text = (r["polished"] or r["raw"] or "").strip()
-        first_line = (text or r["summary"] or "").strip().split("\n")[0]
+        summary = _current_summary(r)
+        first_line = (text or summary).strip().split("\n")[0]
         title = re.sub(r"^#{1,6}\s+", "", first_line).strip()[:60] or "(无标题)"
-        sum_line = re.sub(r"\s+", " ", (r["summary"] or "").strip())[:100]
+        sum_line = re.sub(r"\s+", " ", summary.strip())[:100]
         prepared.append({
             "id": int(r["id"]),
             "date": r["date"] or "",
@@ -2253,16 +2319,18 @@ def _sanitize_ask_history(raw_history):
             continue
         limit = 600 if role == "user" else 1200
         content = str(item.get("content") or "").strip()[:limit]
-        if content:
-            turns.append({"role": role, "content": content})
         raw_ids = item.get("sourceIds") or item.get("source_ids") or []
+        turn_ids = []
         if isinstance(raw_ids, list):
             for x in raw_ids[:10]:
                 try:
                     if not isinstance(x, bool):
-                        source_ids.append(int(x))
+                        turn_ids.append(int(x))
                 except (TypeError, ValueError):
                     pass
+        source_ids.extend(turn_ids)
+        if content:
+            turns.append({"role": role, "content": content, "sourceIds": turn_ids})
     return turns, list(dict.fromkeys(source_ids))[-16:]
 
 
@@ -2271,8 +2339,8 @@ def _entry_essence(row, limit=88):
     raw_text = (row.get("polished") or row.get("raw") or "").strip()
     first_line = raw_text.split("\n")[0].strip() if raw_text else ""
     title = re.sub(r"^#{1,6}\s+", "", first_line).strip()[:36]
-    summary = re.sub(r"\s+", " ", (row.get("summary") or "").strip())
-    takeaway = re.sub(r"\s+", " ", (row.get("takeaway") or "").strip())
+    summary = re.sub(r"\s+", " ", _current_summary(row).strip())
+    takeaway = "" if row.get("derived_stale") else re.sub(r"\s+", " ", (row.get("takeaway") or "").strip())
     parts = []
     if title:
         parts.append(title)
@@ -2319,7 +2387,7 @@ def _prepare_ask(body: AskBody):
                     history, extra_ids = _sanitize_ask_history(loaded_hist)
                     priority_ids = list(dict.fromkeys(priority_ids + extra_ids))
             cur.execute(
-                "SELECT id, date, mode, raw, polished, summary, takeaway FROM entries"
+                "SELECT id, date, mode, raw, polished, summary, takeaway, derived_stale FROM entries"
                 " WHERE COALESCE(mode, '') NOT IN ('/周总结', '/月总结', '/查看画像')"
                 " AND (%s = '' OR date >= %s) AND (%s = '' OR date <= %s)"
                 " ORDER BY date DESC, id DESC",
@@ -2331,10 +2399,17 @@ def _prepare_ask(body: AskBody):
                 missing_ids = [sid for sid in priority_ids if sid not in existing_ids]
                 if missing_ids:
                     cur.execute(
-                        "SELECT id, date, mode, raw, polished, summary, takeaway FROM entries WHERE id = ANY(%s)",
+                        "SELECT id, date, mode, raw, polished, summary, takeaway, derived_stale FROM entries WHERE id = ANY(%s)",
                         (missing_ids,),
                     )
                     rows.extend(cur.fetchall())
+            # 保留追问和来源定位，跳过依赖已修订日志的旧回答。
+            stale_ids = {r["id"] for r in rows if r["derived_stale"]}
+            if stale_ids:
+                history = [turn for turn in history
+                           if turn["role"] != "assistant" or not stale_ids.intersection(turn["sourceIds"])]
+                if followup and stale_ids.intersection(followup["sourceIds"]):
+                    followup["answer"] = ""
             cur.execute(
                 "SELECT date, mood FROM daily_moods"
                 " WHERE (%s = '' OR date >= %s) AND (%s = '' OR date <= %s)"
@@ -2344,7 +2419,8 @@ def _prepare_ask(body: AskBody):
             mood_rows = [dict(r) for r in cur.fetchall()]
             cur.execute(
                 "SELECT date, event_type, title, description, importance FROM events"
-                " WHERE (%s = '' OR date >= %s) AND (%s = '' OR date <= %s)"
+                f" WHERE {_CURRENT_EVENTS}"
+                " AND (%s = '' OR date >= %s) AND (%s = '' OR date <= %s)"
                 " ORDER BY importance DESC, date DESC, id DESC LIMIT 30",
                 (start, start, end, end),
             )
@@ -2352,6 +2428,7 @@ def _prepare_ask(body: AskBody):
             if not events_rows and (start or end):
                 cur.execute(
                     "SELECT date, event_type, title, description, importance FROM events"
+                    f" WHERE {_CURRENT_EVENTS}"
                     " ORDER BY importance DESC, date DESC, id DESC LIMIT 15"
                 )
                 events_rows = [dict(r) for r in cur.fetchall()]
@@ -2405,7 +2482,7 @@ def _prepare_ask(body: AskBody):
                 rid = int(r["id"])
                 if rid in examined_ids:
                     continue
-                first_line = re.sub(r"^#{1,6}\s+", "", ((r["polished"] or r["raw"] or r["summary"] or "").strip().split("\n")[0])).strip()[:40]
+                first_line = re.sub(r"^#{1,6}\s+", "", ((r["polished"] or r["raw"] or _current_summary(r)).strip().split("\n")[0])).strip()[:40]
                 essence = _entry_essence(dict(r), limit=88)
                 unselected_summaries.append({"id": rid, "date": r["date"] or "", "title": first_line or "(无标题)", "summary": essence})
 
@@ -2598,14 +2675,15 @@ async def ask_journals_stream(body: AskBody):
 
 # ---------- export / import ----------
 
-def _export_data():
+def _export_data(*, for_backup=False):
     with db.db() as conn:
         with conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cur:
             cur.execute("SELECT * FROM pending_memories ORDER BY id")
             pending = [db.pending_to_dict(r) for r in cur.fetchall()]
             cur.execute("SELECT * FROM todos ORDER BY id")
             todos = [db.todo_to_dict(r) for r in cur.fetchall()]
-            cur.execute("SELECT * FROM events ORDER BY id")
+            cur.execute("SELECT * FROM events ORDER BY id" if for_backup else
+                        f"SELECT * FROM events WHERE {_CURRENT_EVENTS} ORDER BY id")
             events = [db.event_to_dict(r) for r in cur.fetchall()]
             cur.execute("SELECT * FROM goals ORDER BY id")
             goals = [db.goal_to_dict(r) for r in cur.fetchall()]
@@ -2615,7 +2693,7 @@ def _export_data():
             abstinence = [db.abstinence_to_dict(r) for r in cur.fetchall()]
             cur.execute("SELECT id,raw,mode,date,created_at FROM jobs WHERE status IN ('queued','running','failed') AND target_entry_id IS NULL")
             unfinished = [dict(r) for r in cur.fetchall()]
-            rows = _entries_with_events(conn, limit=None)  # 备份必须全量,不截断
+            rows = _entries_with_events(conn, limit=None, for_backup=for_backup)  # 备份必须全量,不截断
         return {
             "now": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             "profile": db.archive_sections(conn),
@@ -2637,7 +2715,7 @@ def export_md():
 
 @app.get("/api/export/json", dependencies=[Depends(auth.require_login)])
 def export_json():
-    js = export.to_json(_export_data())
+    js = export.to_json(_export_data(for_backup=True))
     return PlainTextResponse(
         js, media_type="application/json; charset=utf-8",
         headers={"Content-Disposition": 'attachment; filename="shiguang-backup.json"'})
@@ -2658,6 +2736,22 @@ def _import_event(cur, ev, fallback_date, entry_id):
         (title, desc, ev.get("type", "life"), date,
          int(ev.get("importance", 1) or 1), entry_id))
     return True
+
+
+def _restore_revisions(item, entry_map):
+    revisions = []
+    for version in item.get("revisions") or []:
+        if (not isinstance(version, dict) or version.get("section") not in config.SECTIONS
+                or not isinstance(version.get("text"), str) or not version["text"].strip()):
+            raise HTTPException(status_code=400, detail="画像历史格式不正确，请检查备份。")
+        revisions.append({
+            "section": version["section"], "text": version["text"],
+            "updated": str(version.get("updated") or ""),
+            "lastVerified": str(version.get("lastVerified") or ""),
+            "status": "deprecated" if version.get("status") == "deprecated" else "active",
+            "sources": [entry_map[s] for s in version.get("sources") or [] if isinstance(s, int) and s in entry_map],
+        })
+    return json.dumps(revisions, ensure_ascii=False)
 
 
 @app.post("/api/import", dependencies=[Depends(auth.require_login)])
@@ -2717,9 +2811,9 @@ async def import_backup(request: Request, tasks: BackgroundTasks):
                 entry_dates[entry_id] = e.get("date", "")
                 raw_refs = e.get("adviceRefs", e.get("advice_refs", []))
                 if isinstance(raw_refs, list) and raw_refs:
-                    pending_ref_remaps.append((entry_id, raw_refs))
-                cur.execute("UPDATE entries SET processing_warning=%s,derived_stale=%s WHERE id=%s",
-                            (e.get('warning', ''), bool(e.get('derivedStale')), entry_id))
+                    pending_ref_remaps.append((entry_id, raw_refs, e.get("mode")))
+                cur.execute("UPDATE entries SET processing_warning=%s,derived_stale=%s,content_version=%s WHERE id=%s",
+                            (e.get('warning', ''), bool(e.get('derivedStale')), int(e.get('contentVersion') or 1), entry_id))
                 n_entries += 1
                 for m in (e.get("memPack", e.get("mempack", [])) if d.get('formatVersion', 1) < 2 else []):
                     line = m if isinstance(m, str) else m.get("text", "")
@@ -2736,7 +2830,7 @@ async def import_backup(request: Request, tasks: BackgroundTasks):
                 for ev in e.get("events", []):
                     if _import_event(cur, ev, e.get("date", ""), entry_id):
                         imported_events.add((ev.get("title", ""), ev.get("description", ""), ev.get('date') or e.get('date','')))
-            for new_entry_id, raw_refs in pending_ref_remaps:
+            for new_entry_id, raw_refs, mode in pending_ref_remaps:
                 remapped = []
                 seen_ids = set()
                 for ref in raw_refs:
@@ -2750,6 +2844,10 @@ async def import_backup(request: Request, tasks: BackgroundTasks):
                         "date": entry_dates.get(mapped_rid) or (ref.get("date", "") if isinstance(ref, dict) else ""),
                         "title": ref.get("title", "") if isinstance(ref, dict) else "",
                     })
+                    if mode in ("/周总结", "/月总结"):
+                        original_id = ref.get("originalId", old_rid) if isinstance(ref, dict) else old_rid
+                        if type(original_id) is int and original_id != mapped_rid:
+                            remapped[-1]["originalId"] = original_id
                 if remapped:
                     cur.execute("UPDATE entries SET advice_refs=%s WHERE id=%s",
                                 (json.dumps(remapped, ensure_ascii=False), new_entry_id))
@@ -2769,12 +2867,13 @@ async def import_backup(request: Request, tasks: BackgroundTasks):
                                 (item["section"], item["text"]))
                     if not cur.fetchone():
                         cur.execute(
-                            "INSERT INTO archive(section,text,source_entries,confidence,last_verified,status,review_needed)"
-                            " VALUES(%s,%s,%s,%s,%s,%s,%s)",
+                            "INSERT INTO archive(section,text,source_entries,confidence,last_verified,status,review_needed,revisions,updated)"
+                            " VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s)",
                             (item["section"], item["text"],
                              list(dict.fromkeys(entry_map[s] for s in (item.get("sources") or []) if s in entry_map and s is not None)), item.get("confidence"),
                              item.get("lastVerified") or "", item.get("status") or "active",
-                             bool(item.get("reviewNeeded"))))
+                             bool(item.get("reviewNeeded")), _restore_revisions(item, entry_map),
+                             item.get("updated") or item.get("lastVerified") or ""))
             else:
                 old_sections = prof.get("sections") or prof  # 兼容原型格式 {节名: [..]}
                 for sec, items in old_sections.items():

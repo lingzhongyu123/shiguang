@@ -12,14 +12,14 @@ function mkEl() {
 }
 function harness(opts) {
   opts = opts || {};
-  const nodes = new Map(), data = new Map(), sdata = new Map();
+  const nodes = new Map(), data = new Map(opts.data), sdata = new Map(opts.sdata);
   function element(id) {
     if (!nodes.has(id)) nodes.set(id, mkEl());
     return nodes.get(id);
   }
   const context = vm.createContext({console, Uint8Array, TextDecoder, FileReader:opts.FileReader, Array, Date, JSON, Math, String,
     crypto:require('node:crypto').webcrypto,
-    navigator:opts.navigator,
+    navigator:opts.navigator, confirm:opts.confirm || (()=>true),
     document:{getElementById:element,querySelectorAll(){return []},querySelector(){return element('query')},
       createElement:()=>mkEl(),body:{appendChild(){},removeChild(){}},
       getSelection:()=>({rangeCount:0,getRangeAt(){return null},removeAllRanges(){},addRange(){}}),
@@ -229,9 +229,24 @@ test('derivedStale entry renders reprocess button and profile shows capacity and
   c.renderProfile();
   const ph=e('profileView').innerHTML;
   assert.match(ph,/共 18 条，15 条供 AI 参考/);
-  assert.match(ph,/暂未注入（超出本节容量）/);
+  assert.doesNotMatch(ph,/暂未注入（超出本节容量）/);
+  assert.match(ph,/待核实期间不供 AI 参考/);
   assert.match(ph,/来源正文已修改，请复核/);
   assert.match(ph,/data-averify="1"/);
+});
+
+test('profile history keeps quoted evidence separate from the current confirmed version',()=>{
+  const {context:c,element:e}=harness();
+  c.state.profile = {items:[{id:1,section:'长期偏好',text:'现在的看法',status:'active',
+    sources:[20,21],evidence:[{id:20,date:'2026-09-06',title:'旧记录'}],
+    revisions:[{section:'长期偏好',text:'以前的看法 <b>',status:'active',sources:[20]}]
+  }]};
+  c.renderProfile();
+  const history=e('profileView').innerHTML;
+  assert.match(history,/画像变化/);
+  assert.match(history,/以前的看法 &lt;b&gt;/);
+  assert.match(history,/data-source="20"/);
+  assert.match(history,/data-profile-revise="1"/);
 });
 
 test('pending memory renders similarArchive side-by-side merge option and ask renders mood citations',()=>{
@@ -610,6 +625,7 @@ test('multi-turn memory chat sends history, renders chat thread safely, and rese
 
 test('apk hooks handle incoming share text and smart back button',()=>{
   const {context:c,element:e}=harness();
+  c.showApp();
   e('inRaw').value='已有草稿';
   const ok=c.window.__sgIncomingShare('从备忘录分享的一段话');
   assert.equal(ok,true);
@@ -832,7 +848,7 @@ test('dedicated chat pane is separated from log pane, switches via nav tab, and 
   assert.equal(e('chatSidebarBackdrop').hidden,true);
 });
 
-test('startup local snapshot renders immediately, survives transient network errors, and clears on 401',async()=>{
+test('startup holds all private content until a live authenticated bootstrap succeeds',async()=>{
   const seed = JSON.stringify({
     ts: Date.now(),
     entries: [{id: 501, date: '2026-12-26', polished: '# 早安\n先看到缓存日志。'}],
@@ -845,49 +861,192 @@ test('startup local snapshot renders immediately, survives transient network err
     jobs: []
   });
 
-  // 1) Transient network failure: stays in app with cached entry and shows gentle toast
-  const nodes1 = new Map(), data1 = new Map([['sg_boot_cache', seed]]), sdata1 = new Map();
-  const el1 = id => { if (!nodes1.has(id)) nodes1.set(id, mkEl()); return nodes1.get(id); };
-  const ctx1 = vm.createContext({console, Uint8Array, TextDecoder, Array, Date, JSON, Math, String,
-    crypto: require('node:crypto').webcrypto,
-    document: {getElementById: el1, querySelectorAll(){return []}, querySelector(){return el1('q')},
-      createElement: ()=>mkEl(), body: {appendChild(){}, removeChild(){}},
-      getSelection: ()=>({rangeCount: 0, getRangeAt(){return null}, removeAllRanges(){}, addRange(){}}),
-      execCommand: ()=>true},
-    window: {scrollTo(){}}, location: {reload(){}},
-    localStorage: {getItem: k=>data1.get(k)||null, setItem: (k,v)=>data1.set(k,String(v)), removeItem: k=>data1.delete(k)},
-    sessionStorage: {getItem: k=>sdata1.get(k)||null, setItem: (k,v)=>sdata1.set(k,String(v)), removeItem: k=>sdata1.delete(k)},
-    fetch: ()=>Promise.reject(new Error('offline')),
-    setTimeout(){}, clearTimeout(){}, setInterval(){return 1}, clearInterval(){}});
-  vm.runInContext(source, ctx1);
-  // Rendered synchronously from cache before fetch settles
-  assert.equal(el1('app').hidden, false);
-  assert.equal(el1('loginPane').hidden, true);
-  assert.equal(ctx1.state.entries.length, 1);
-  assert.equal(ctx1.state.entries[0].id, 501);
-  await new Promise(r => setImmediate(r));
-  // After fetch rejection, stays in app & keeps cache
-  assert.equal(el1('app').hidden, false);
-  assert.equal(el1('loginPane').hidden, true);
-  assert.ok(data1.has('sg_boot_cache'));
+  for (const fetch of [
+    async()=>{throw new Error('offline')},
+    async()=>({status:401,ok:false}),
+    async()=>({status:200,ok:true,json:async()=>({error:'not ready'})})
+  ]) {
+    const {context:c,data,element:e}=harness({
+      data:[['sg_boot_cache',seed],['sg_draft','原文草稿']],
+      sdata:[['sg_ask_last',JSON.stringify({question:'私密问题',result:{answer:'私密回答'}})]],
+      fetch
+    });
+    assert.equal(e('app').hidden,true);
+    assert.equal(e('navTabs').hidden,true);
+    assert.equal(e('inRaw').value,'');
+    assert.equal(e('askQuestion').value,'');
+    assert.equal(c.state.entries.length,0);
+    assert.ok(!data.has('sg_boot_cache'));
+    await new Promise(r=>setImmediate(r));
+    assert.equal(e('app').hidden,true);
+    assert.equal(e('loginPane').hidden,false);
+    assert.equal(e('inRaw').value,'');
+    assert.equal(e('askQuestion').value,'');
+    assert.equal(c.state.entries.length,0);
+    assert.equal(data.get('sg_draft'),'原文草稿');
+  }
 
-  // 2) 401 unauthorized: clears cache and returns to login screen
-  const nodes2 = new Map(), data2 = new Map([['sg_boot_cache', seed]]), sdata2 = new Map();
-  const el2 = id => { if (!nodes2.has(id)) nodes2.set(id, mkEl()); return nodes2.get(id); };
-  const ctx2 = vm.createContext({console, Uint8Array, TextDecoder, Array, Date, JSON, Math, String,
-    crypto: require('node:crypto').webcrypto,
-    document: {getElementById: el2, querySelectorAll(){return []}, querySelector(){return el2('q')},
-      createElement: ()=>mkEl(), body: {appendChild(){}, removeChild(){}},
-      getSelection: ()=>({rangeCount: 0, getRangeAt(){return null}, removeAllRanges(){}, addRange(){}}),
-      execCommand: ()=>true},
-    window: {scrollTo(){}}, location: {reload(){}},
-    localStorage: {getItem: k=>data2.get(k)||null, setItem: (k,v)=>data2.set(k,String(v)), removeItem: k=>data2.delete(k)},
-    sessionStorage: {getItem: k=>sdata2.get(k)||null, setItem: (k,v)=>sdata2.set(k,String(v)), removeItem: k=>sdata2.delete(k)},
-    fetch: ()=>Promise.resolve({status: 401, ok: false, json: ()=>Promise.resolve({})}),
-    setTimeout(){}, clearTimeout(){}, setInterval(){return 1}, clearInterval(){}});
-  vm.runInContext(source, ctx2);
-  await new Promise(r => setImmediate(r));
-  assert.equal(el2('loginPane').hidden, false);
-  assert.equal(el2('app').hidden, true);
-  assert.ok(!data2.has('sg_boot_cache'));
+  const requests=[];
+  let respond;
+  const {context:c,data,element:e}=harness({
+    data:[['sg_boot_cache',seed],['sg_draft','原文草稿']],
+    fetch:(url,opt)=>{
+      requests.push([url,opt.cache]);
+      return new Promise(resolve=>{ respond=resolve; });
+    }
+  });
+  c.window.__sgIncomingShare('新分享');
+  assert.equal(e('inRaw').value,'');
+  assert.equal(e('app').hidden,true);
+  assert.equal(requests.length,1);
+  assert.match(requests[0][0],/^\/api\/bootstrap\?/);
+  assert.equal(requests[0][1],'no-store');
+  respond({ok:true,status:200,json:async()=>({entries:[{id:1,date:'2026-12-01',polished:'最新正文'}]})});
+  await new Promise(r=>setImmediate(r));
+  assert.equal(e('app').hidden,false);
+  assert.equal(c.state.entries[0].id,1);
+  assert.equal(e('inRaw').value,'原文草稿\n\n新分享');
+  assert.ok(!data.has('sg_boot_cache'));
+});
+
+test('archive edits restore exact text by entry, protect changed originals and clean up on cancel or save',async()=>{
+  const entry={id:7,date:'2026-11-01',polished:'原稿',contentVersion:2,understanding:'旧理解'};
+  const {context:c,data}=harness({data:[['sg_draft','独立口述草稿']]});
+  c.state.entries=[entry];
+  const controls={};
+  const body=mkEl();
+  body.querySelector=sel=>controls[sel] ||= mkEl();
+  const input=body.querySelector('textarea');
+  input.addEventListener=(name,fn)=>{input[name]=fn};
+  c.editArchiveEntry(entry,body);
+  input.value='  新正文\n\n';
+  input.input();
+  assert.equal(data.get('sg_draft'),'独立口述草稿');
+  assert.equal(c.readEditDraft(7).text,'  新正文\n\n');
+  assert.equal(c.readEditDraft(8),null);
+  c.window.__sgHandleBack();
+  assert.equal(c._editingEntry,null);
+  assert.match(c.buildReaderHtml(entry),/恢复编辑草稿/);
+  c.editArchiveEntry(entry,body);
+  assert.equal(input.value,'  新正文\n\n');
+  assert.equal(input.readOnly,false);
+  c.window.__sgHandleBack();
+  entry.contentVersion=3;
+  entry.polished='新版本';
+  c.editArchiveEntry(entry,body);
+  assert.match(body.innerHTML,/当前归档正文/);
+  assert.equal(input.readOnly,true);
+  assert.equal(controls['[data-esave]'].disabled,true);
+  controls['[data-rebase]'].onclick();
+  assert.equal(input.readOnly,false);
+  assert.equal(c.readEditDraft(7).version,3);
+  c.api=async()=>{throw new Error('正文已在别处修改')};
+  controls['[data-esave]'].onclick();
+  await new Promise(r=>setImmediate(r));
+  assert.equal(input.readOnly,false);
+  assert.equal(c.readEditDraft(7).text,'  新正文\n\n');
+  controls['[data-ecancel]'].onclick();
+  assert.equal(c.readEditDraft(7),null);
+
+  c.editArchiveEntry(entry,body);
+  input.value=' 第四版 ';
+  input.input();
+  let patch;
+  c.api=async(method,url,payload)=>{patch=payload; return {ok:true};};
+  c.refreshAll=()=>{};
+  controls['[data-esave]'].onclick();
+  await new Promise(r=>setImmediate(r));
+  assert.equal(patch.contentVersion,3);
+  assert.equal(patch.polished,'第四版');
+  assert.equal(c.readEditDraft(7),null);
+  assert.equal(entry.derivedStale,true);
+  assert.equal(c.journalCopyText(entry),'第四版');
+});
+
+test('stale reviews stay out of all reader tabs, copy text and previews',()=>{
+  const {context:c}=harness();
+  const entry={id:7,date:'2026-11-01',polished:'新正文',raw:'原始口述',derivedStale:true,
+    summary:'旧提炼',understanding:'旧理解',perspective:'旧角度',growth:'旧成长',takeaway:'旧摘录',
+    warning:'旧提示',advice:['旧建议'],adviceRefs:[{id:3}],mempack:['旧记忆'],profileDelta:'旧画像',
+    events:[{title:'旧事件'}]};
+  c._activeTab[7]='复盘';
+  const html=c.buildReaderHtml(entry);
+  assert.doesNotMatch(html,/旧(?:提炼|理解|角度|成长|摘录|提示|建议|记忆|画像|事件)|data-source|data-et="复盘"/);
+  assert.match(html,/新正文/);
+  assert.match(html,/原始口述/);
+  assert.equal(c.journalCopyText(entry),'新正文');
+  assert.equal(c.timelineCardPreview({...entry,polished:''}).excerpt,'原始口述');
+  assert.match(html,/data-follow-story="7">后来呢/);
+  for (const mode of ['/月总结','/周总结','/查看画像']) {
+    assert.doesNotMatch(c.buildReaderHtml({...entry,mode}),/data-follow-story/);
+  }
+});
+
+test('month jumps have separate results, cancel stale requests and preserve page offsets and deep links',async()=>{
+  const {context:c,element:e}=harness();
+  const initial={id:10,date:'2026-12-01',polished:'最近一篇'};
+  const older={id:7,date:'2026-10-05',polished:'以前的一篇'};
+  c.state.entries=[initial];
+  c.state.entriesLoadedCount=1;
+  c.state.hasMoreEntries=true;
+  c.state.calMonth='2026-12';
+  c.renderLog();
+  let resolveOld;
+  const calls=[];
+  c.api=async(method,url)=>{
+    calls.push(url);
+    if(url==='/api/entries?month=2026-09') return new Promise(resolve=>{resolveOld=resolve;});
+    if(url==='/api/entries?month=2026-10') return [older];
+    if(url==='/api/entries?month=2026-11') throw new Error('离线');
+    if(url==='/api/entries?date=2026-10-05') return [older];
+    if(url==='/api/entries/7') return older;
+    if(url.startsWith('/api/calendar')) return {month:'2026-10'};
+    if(url.startsWith('/api/entries?limit=')) return [{id:9,date:'2026-11-20',polished:'中间的一篇'}];
+    throw new Error('Unexpected '+url);
+  };
+  const oldRequest=c.selectTimelineMonth('2026-09');
+  await c.selectTimelineMonth('2026-10');
+  resolveOld([]);
+  await oldRequest;
+  assert.equal(c.state.selectedMonth,'2026-10');
+  assert.equal(c._selectedEntryId,7);
+  assert.equal(c.entryForReader(7),older);
+  assert.equal(c.state.entries.length,1);
+  assert.doesNotMatch(e('logList').innerHTML,/btnLoadMoreEntries/);
+  await c.selectTimelineMonth('2026-11');
+  assert.equal(c.state.selectedMonth,'2026-10');
+  assert.equal(c._selectedEntryId,7);
+  assert.match(e('tlMonthStatus').textContent,/加载失败/);
+  await c.selectCalendarDate('2026-10-05');
+  assert.equal(c.state.selectedDate,'2026-10-05');
+  assert.equal(c.state.selectedMonth,'');
+  c.selectCalendarDate('');
+  assert.equal(c._selectedEntryId,10);
+  assert.match(e('logList').innerHTML,/btnLoadMoreEntries/);
+  await c.loadMoreEntries();
+  assert.ok(calls.includes('/api/entries?limit=60&offset=1'));
+  await c.selectTimelineMonth('2026-10');
+  c.setReadingMode(true);
+  await c.openEntryById(7);
+  assert.equal(c._readingMode,false);
+  assert.equal(c.state.selectedMonth,'');
+  assert.equal(c.state.entriesLoadedCount,2);
+  assert.equal(c._selectedEntryId,7);
+});
+
+test('immersive reading preserves navigation, reader actions and Android back behavior',()=>{
+  const {context:c,element:e}=harness();
+  c.state.entries=[{id:2,date:'2026-12-02',polished:'第二篇'},{id:1,date:'2026-12-01',polished:'第一篇',raw:'原始口述'}];
+  c.renderLog();
+  e('btnReading').onclick();
+  assert.equal(c._readingMode,true);
+  assert.equal(e('btnReading').textContent,'退出阅读');
+  e('btnTlNext').onclick();
+  assert.equal(c._selectedEntryId,1);
+  assert.match(e('tlReaderWrap').innerHTML,/原始口述/);
+  assert.match(e('tlReaderWrap').innerHTML,/data-copy="1"/);
+  assert.match(e('tlReaderWrap').innerHTML,/data-edit="1"/);
+  assert.equal(c.window.__sgHandleBack(),true);
+  assert.equal(c._readingMode,false);
+  assert.equal(c._selectedEntryId,1);
 });
