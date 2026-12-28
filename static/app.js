@@ -212,10 +212,11 @@ function showLogin() {
   _editingEntry = null;
   clearTimelineFilter();
   clearBootCache();
-  if (typeof clearOfflineVault === "function") clearOfflineVault(false);
+  var clearing = typeof clearOfflineVault === "function" ? clearOfflineVault() : Promise.resolve();
   $("app").hidden = true;
   $("navTabs").hidden = true;
   $("loginPane").hidden = false;
+  return clearing;
 }
 function showApp() {
   $("launch").hidden = true;
@@ -242,10 +243,11 @@ $("pwd").addEventListener("keydown", function (e) {
   if (e.key === "Enter") $("btnLogin").click();
 });
 $("btnLogout").onclick = function () {
+  if (typeof _offlineOutbox !== "undefined" && _offlineOutbox.length &&
+      !confirm("还有 " + _offlineOutbox.length + " 篇待同步。退出后原文会保留在这台设备，重新登录后可以继续同步。确定退出吗？")) return;
   clearLastAsk();
-  if (typeof clearOfflineVault === "function") clearOfflineVault(true);
-  showLogin();
-  api("POST", "/api/logout").then(function () { location.reload(); })
+  var clearing = showLogin();
+  Promise.all([clearing, api("POST", "/api/logout")]).then(function () { location.reload(); })
     .catch(function () { $("loginErr").textContent = "退出请求未完成，请检查网络。"; $("loginErr").hidden = false; });
 };
 
@@ -566,7 +568,15 @@ function switchPane(name) {
   p.style.animation = "";
 }
 document.querySelectorAll("nav.tabs button").forEach(function (b) {
-  b.onclick = function () { switchPane(b.dataset.pane); };
+  b.onclick = function () {
+    if (b.classList.contains("active")) {
+      var behavior = prefersReducedMotion() ? "instant" : "smooth";
+      if (b.dataset.pane === "chat") scrollChatToBottom();
+      else window.scrollTo({ top: 0, behavior: behavior });
+      return;
+    }
+    switchPane(b.dataset.pane);
+  };
 });
 
 /* ---- 提交处理 ---- */
@@ -592,7 +602,9 @@ function greet() {
     var dusk = ["傍晚好，今天有什么值得留下的瞬间？", "晚上好"];
     lead = dusk[daySeed % dusk.length];
   }
-  $("greet").innerHTML = lead + " · <b>" + (now.getMonth() + 1) + "月" + now.getDate() + "日 星期" + wd + "</b>";
+  var greeting = lead.split("，");
+  $("greet").innerHTML = greeting[0] + (greeting[1] ? '<span class="greet-extra">，' + greeting[1] + '</span>' : "") +
+    " · <b>" + (now.getMonth() + 1) + "月" + now.getDate() + "日 星期" + wd + "</b>";
 }
 /* 任务轮询:提交与页面重开后的恢复共用。
    btn 传 null 表示后台恢复(不锁按钮)。
@@ -774,7 +786,16 @@ $("btnProcess").onclick = function () {
     localStorage.setItem("sg_submission", JSON.stringify(payload));
   } catch (e) { payload.request_id = newSubmissionId(); }
   saveDraft();
-  function finishOfflineSave() {
+  function finishOfflineSave(saved) {
+    if (!saved) {
+      btn.disabled = false;
+      btn.textContent = "提交并处理";
+      if (typeof syncWriterSubmitState === "function") syncWriterSubmitState(false);
+      $("procHint").hidden = false;
+      $("procHint").textContent = "离线保存失败，原文仍在输入框。请复制备份或联网后重试。";
+      toast("本机保存失败，请保留原文并联网重试");
+      return;
+    }
     if ($("inRaw").value === raw) { $("inRaw").value = ""; saveDraft(); }
     try { localStorage.removeItem("sg_submission"); } catch (err) {}
     try { localStorage.removeItem("sg_draft_cursor"); } catch (err) {}
@@ -1359,6 +1380,7 @@ function selectTimelineEntry(eid, opts) {
   var prevId = _selectedEntryId;
   _selectedEntryId = eid;
 
+  if (changed && typeof syncMonthRail === "function") syncMonthRail(entry);
   var track = $("tlTrack");
   if (track && track.querySelectorAll) {
     track.querySelectorAll(".tl-slot[data-eid]").forEach(function (slot) {
@@ -1455,7 +1477,7 @@ function setReadingMode(enabled) {
   if (typeof syncAmbientMotionState === "function") syncAmbientMotionState();
 }
 
-function bindTimelineTools() {
+function bindMonthTools() {
   var input = $("tlMonth");
   var jump = $("btnJumpMonth");
   var all = $("btnTimelineShowAll") || $("btnLogShowAll");
@@ -1465,6 +1487,10 @@ function bindTimelineTools() {
     if (e.key === "Enter") selectTimelineMonth(input.value);
   });
   if (_filterLoading) $("tlMonthStatus").textContent = "加载中…";
+}
+
+function bindTimelineTools() {
+  bindMonthTools();
   var toggle = $("btnReading");
   if (toggle) toggle.onclick = function () { setReadingMode(!_readingMode); };
   var reader = $("tlReaderWrap");
@@ -1495,6 +1521,16 @@ if (document.addEventListener) {
   });
 }
 
+function timelinePickerHtml(entry) {
+  var activeYm = state.selectedMonth || state.selectedDate.slice(0, 7) ||
+    (entry && entry.date || "").slice(0, 7) || state.calMonth || todayKey().slice(0, 7);
+  if (typeof buildMonthRailHtml === "function") return buildMonthRailHtml(activeYm);
+  return '<div class="row tl-month-tools">' +
+    '<label for="tlMonth">跳到月份</label><input type="month" id="tlMonth" placeholder="YYYY-MM" value="' + esc(activeYm) + '">' +
+    '<button type="button" id="btnJumpMonth" class="btn ghost small">查看</button>' +
+    '<span class="hint" id="tlMonthStatus" role="status"></span></div>';
+}
+
 function renderLog(opts) {
   opts = opts || {};
   if (_editingEntry !== null) return;
@@ -1510,20 +1546,13 @@ function renderLog(opts) {
     return (e.date || "").slice(0, period.length) === period;
   }) : sourceEntries;
   var canLoadMore = !period && state.hasMoreEntries;
-  var activeYm = state.selectedMonth || state.selectedDate.slice(0, 7) || state.calMonth || todayKey().slice(0, 7);
-  var picker = typeof buildMonthRailHtml === "function"
-    ? buildMonthRailHtml(activeYm)
-    : ('<div class="row tl-month-tools">' +
-        '<label for="tlMonth">跳到月份</label><input type="month" id="tlMonth" placeholder="YYYY-MM" value="' + esc(activeYm) + '">' +
-        '<button type="button" id="btnJumpMonth" class="btn ghost small">查看</button>' +
-        '<span class="hint" id="tlMonthStatus" role="status"></span></div>');
   var visibleEntries = sortTimelineEntries(filtered);
   _tlVisibleEntries = visibleEntries;
 
   if (!visibleEntries.length && !_pendingNew) {
     _selectedEntryId = null;
     setReadingMode(false);
-    box.innerHTML = picker + (period
+    box.innerHTML = timelinePickerHtml() + (period
       ? '<div class="card empty">' + (state.selectedDate ? "这一天" : "这个月") + '（' + esc(period) + '）没有日志记录。<br>' +
         '<button type="button" class="btn ghost small" id="btnLogShowAll" style="margin-top:10px">显示全部日志</button></div>'
       : '<div class="card empty">还没有归档的日志。<br>回「记录」页,说第一段吧。</div>');
@@ -1540,8 +1569,9 @@ function renderLog(opts) {
   }
   if (!visibleEntries.length) {
     setReadingMode(false);
-    box.innerHTML = picker + pendingHtml;
+    box.innerHTML = timelinePickerHtml() + pendingHtml;
     bindTimelineTools();
+    if (typeof bindMonthRailEvents === "function") bindMonthRailEvents();
     return;
   }
 
@@ -1622,7 +1652,7 @@ function renderLog(opts) {
     : "";
 
   var isSingleCard = visibleEntries.length === 1 && !canLoadMore;
-  var h = picker + pendingHtml + importBarHtml +
+  var h = timelinePickerHtml(selectedEntry) + pendingHtml + importBarHtml +
     '<div class="tl-shell">' + tlHead +
       '<div class="tl-track' + (isSingleCard ? " single" : "") + '" id="tlTrack" role="tablist" aria-label="日志时间轴">' + cardsHtml + '</div>' +
     '</div>' +
@@ -2073,6 +2103,7 @@ $("fileImport").onchange = function (e) {
         refreshAll();
         var msg = "已导入 " + r2.d.entries + " 条日志、" + r2.d.pending + " 条记忆、" + r2.d.todos + " 条待办";
         if (r2.d.moods) msg += "、" + r2.d.moods + " 条心情";
+        if (r2.d.chapters) msg += "、" + r2.d.chapters + " 个人生章节";
         if (r2.d.abstinence) msg += "、" + r2.d.abstinence + " 条戒色记录";
         toast(msg);
       })
@@ -3405,7 +3436,10 @@ function restoreLastAsk() {
     _askTurns = Array.isArray(saved.turns) ? saved.turns.slice(-8) : [];
     renderChatThreadSelect();
     if (saved.question) $("askQuestion").value = saved.question;
-    if (saved.range) $("askRange").value = saved.range;
+    if (saved.range) {
+      $("askRange").value = saved.range;
+      if ($("askRange").dispatchEvent) $("askRange").dispatchEvent(new Event("change"));
+    }
     if (saved.start) $("askStart").value = saved.start;
     if (saved.end) $("askEnd").value = saved.end;
     $("askCustomDates").hidden = ($("askRange").value !== "custom");
@@ -3650,6 +3684,7 @@ window.__sgIncomingShare = function (text) {
 
 window.__sgHandleBack = function () {
   if (typeof closePrivacyCurtain === "function" && closePrivacyCurtain()) return true;
+  if ($("writerModes") && $("writerModes").open) { $("writerModes").close(); return true; }
   if (typeof closeCardActionSheet === "function" && closeCardActionSheet()) return true;
   if (typeof closeAppearanceDialog === "function" && closeAppearanceDialog()) return true;
   if (typeof setPureScenery === "function" && setPureScenery(false)) return true;
@@ -3963,7 +3998,9 @@ clearBootCache();
 $("app").hidden = true;
 $("navTabs").hidden = true;
 $("loginPane").hidden = true;
-refreshAll();
+// 必须等离线模块完成注册，避免冷启动时网络比脚本加载更早失败。
+if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", refreshAll, {once:true});
+else refreshAll();
 
 // 浏览器返回缓存可能保留上次的页面，恢复时重新校验会话。
 if (window.addEventListener) {

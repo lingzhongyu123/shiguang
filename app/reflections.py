@@ -384,12 +384,12 @@ def self_correction(response: Response):
         return {"revisions": [], "examinedEntries": len(all_entries), "examinedArchive": 0}
 
     with db.db() as conn:
-        prof = db.archive_sections(conn)
+        prof = db.archive_sections(conn, for_prompt=True)
         active_archive = [
             {"id": int(it["id"]), "section": it["section"], "text": it["text"]}
             for it in prof.get("items", [])
-            if it.get("status") == "active"
-        ]
+            if it.get("inPrompt") and it.get("status") == "active" and not it.get("reviewNeeded")
+        ][:30]
         with conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cur:
             cur.execute(
                 "SELECT id, understanding, perspective FROM entries"
@@ -406,7 +406,7 @@ def self_correction(response: Response):
     excerpts = {e.id: _excerpts(e.text, 850) for e in sampled}
     archive_ids = {a["id"] for a in active_archive}
     prompt = json.dumps({
-        "archiveItems": active_archive[:30],
+        "archiveItems": active_archive,
         "entries": [
             {
                 "id": e.id,

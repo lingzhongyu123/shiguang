@@ -329,7 +329,8 @@ function renderFutureLettersUI() {
   if (banner) {
     banner.hidden = !due.length;
     if (due.length) {
-      $("dueLetterText").textContent = "你有一封写给今天的信《" + due[0].title + "》已到开启日期";
+      $("dueLetterText").textContent = due.length > 1 ? "有 " + due.length + " 封信可以拆阅" :
+        (due[0].title ? "来信 · " + due[0].title : "有一封写给今天的信");
       $("btnOpenDueLetter").onclick = function () { openFutureLettersDialog(due[0].id); };
     }
   }

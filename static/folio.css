@@ -1,0 +1,207 @@
+/* 拾光 · 山川手记。沿用外观页的纸张、字体与透明度设置。 */
+:root {
+  --folio-shadow: 0 6px 22px rgba(9, 30, 40, .10);
+  --folio-line: color-mix(in srgb, var(--fg) 12%, transparent);
+}
+.folio-brand { display: flex; gap: 10px; align-items: center; }
+body:not([data-pane="record"]) .folio-mark { display: none; }
+.folio-mark { filter: drop-shadow(0 1px 3px #1a374425); }
+#loginPane > svg { display: block; margin: 0 auto 9px; color: var(--accent); }
+#loginPane { border-radius: 25px; }
+#loginPane #btnLogin { color: var(--surface); border-radius: 14px; letter-spacing: .12em; }
+#loginPane .sub { margin: 6px 0 22px; letter-spacing: .04em; }
+#sceneryHeader h1 { font: 700 26px/1.3 var(--font-display); letter-spacing: .07em; }
+#sceneryHeader .sub { margin-top: 8px; letter-spacing: .035em; font-weight: 500; }
+#sceneryHeader .app-tools { box-shadow: inset 0 0 0 1px #ffffff40, 0 3px 14px #162e3c0d; }
+#sceneryHeader .app-icon { width: 19px; height: 19px; }
+#navTabs { border-radius: 24px; box-shadow: 0 5px 30px #081e3133; }
+#navTabs button { min-height: 51px; letter-spacing: .04em; }
+#navTabs .nav-indicator { border-radius: 18px; }
+#navTabs .app-icon { width: 21px; height: 21px; }
+#app .pane > .card, #app .tl-shell { box-shadow: var(--folio-shadow); }
+body:not(.writing-open) #app #pane-record > .card { margin-bottom: 12px; }
+#scenerySpacer { min-height: clamp(60px, calc(100dvh - 701px - var(--safe-top) - var(--safe-bottom)), 26dvh); }
+@media (max-width: 939px) {
+  body[data-pane="record"]:not(.writing-open) #sceneryHeader { display: grid; grid-template-columns: 1fr auto; row-gap: 0; }
+  body[data-pane="record"] #sceneryHeader > div:first-child { display: contents; }
+  #sceneryHeader .app-tools { grid-area: 1 / 2; }
+  #sceneryHeader #greet { grid-column: 1 / -1; margin-top: 6px; text-wrap: balance; }
+  #greet b { white-space: nowrap; }
+  #greet .greet-extra { display: none; }
+  #pane-record:has(#dueLetterBanner:not([hidden])) #scenerySpacer {
+    min-height: clamp(36px, calc(100dvh - 762px - var(--safe-top) - var(--safe-bottom)), 26dvh);
+  }
+}
+
+/* 回忆明信片 */
+#app #pane-record #revisitCard {
+  background: linear-gradient(118deg, rgba(13, 37, 47, .72), rgba(17, 43, 55, .46));
+  border: 1px solid #ffffff40;
+  border-radius: 23px;
+  padding: 13px 19px 12px;
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+}
+#revisitCard .revisit-seg { background: none; padding: 0; gap: 0; align-items: center; }
+.revisit-seg button + button::before {
+  content: "";
+  position: absolute;
+  width: 1px;
+  height: 14px;
+  left: 0;
+  top: calc(50% - 7px);
+  background: #ffffff59;
+}
+#revisitCard .revisit-seg button {
+  background: none;
+  position: relative;
+  min-height: 42px;
+  padding: 0 14px;
+  color: #ffffffce;
+  font: 500 14px/1.4 var(--font-body);
+  letter-spacing: .05em;
+}
+#revisitCard .revisit-seg button:first-child { padding-left: 0; }
+#revisitCard .revisit-seg button[aria-pressed="true"] {
+  color: white;
+  font: 700 21px/1.4 var(--font-display);
+  letter-spacing: .07em;
+}
+#revisitCard #btnRevisitNext { height: 40px; width: 40px; margin-right: -9px; }
+#btnRevisitNext .app-icon { width: 18px; height: 18px; }
+#revisitCard .revisit-meta { display: flex; align-items: center; gap: 4px; }
+#revisitCard .revisit-meta::before { content: ""; width: 21px; height: 1px; background: #f0d9a9; margin-right: 5px; }
+#app #revisitDate, #app #revisitAgo { color: #f7e6c3; font-size: 12.5px; letter-spacing: .055em; }
+#app #revisitExcerpt { font-size: 15.5px; line-height: 1.8; margin: 12px 0 14px; letter-spacing: .025em; font-weight: 400; }
+#revisitCard .revisit-foot { border-top: 1px solid #ffffff2e; padding-top: 8px; }
+#revisitCard #btnRevisitOpen { display: inline-flex; align-items: center; gap: 7px; min-height: 38px; letter-spacing: .025em; }
+#revisitCard #btnRevisitLater { padding: 6px 12px; border: 1px solid #ffffff45; background: #ffffff14; min-height: 34px; border-radius: 20px; }
+
+/* 写作入口的水墨小景不占用草稿预览的空间 */
+#writerEntry { padding: 0 13px 12px; }
+#writerEntry .writer-entry-prompt { position: relative; min-height: 69px; padding: 15px 6px; }
+#writerEntry .writer-prompt-title { font: 650 18px/1.6 var(--font-display); letter-spacing: .04em; opacity: 1; }
+.folio-hills { position: absolute; right: -14px; bottom: 8px; width: 40%; height: auto; pointer-events: none; color: var(--accent); }
+.writer-entry-prompt:has(.writer-prompt-preview:not([hidden])) .folio-hills { display: none; }
+#writerEntry .writer-entry-actions {
+  grid-template-columns: 1fr 1.14fr 1fr 1.36fr;
+  border: none;
+  gap: 2px;
+  align-items: center;
+}
+#writerEntry .writer-entry-btn { border-radius: 14px; min-height: 43px; padding: 6px 0; gap: 5px; font-size: 13px; white-space: nowrap; }
+#writerEntry .writer-entry-btn::before { display: none; }
+.writer-entry-btn .app-icon { color: var(--accent); width: 18px; height: 18px; }
+#writerEntry #btnWriteFocus, #logList .tl-zoom-btn.active, #logList .tl-outline-read-btn {
+  background: var(--accent);
+  color: var(--surface);
+}
+#btnWriteFocus .app-icon { color: inherit; }
+#pane-record #dueLetterBanner {
+  background: var(--glass-strong) !important;
+  border-color: var(--glass-edge) !important;
+  padding: 5px 15px 5px 18px;
+  border-radius: 17px;
+  color: var(--fg) !important;
+}
+#dueLetterBanner svg { flex: none; color: var(--accent); }
+#dueLetterText { flex: 1; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; font-size: 14px; }
+#dueLetterBanner .btn { color: var(--accent); background: transparent; font-weight: 650; padding-inline: 0; min-height: 40px; }
+body:not(.writing-open) #app #pane-record #quickNotesFold { margin-bottom: 0; border-radius: 19px 19px 0 0; border-bottom: none; }
+#app #pane-record .streak-fold { border-radius: 0 0 19px 19px; border-top: none; }
+#pane-record .streak-fold summary { border-top: 1px solid var(--folio-line); }
+#pane-record details.card > summary { color: var(--fg); min-height: 50px; margin-top: 0; }
+#quickNotesBrief, #streakBrief { color: var(--scenery-muted); font-weight: 500; }
+
+/* 日志上方是照片索引，下方是当前篇的提要 */
+#journalViews { border-radius: 18px; }
+#journalViews button { border-radius: 14px; font-size: 14px; letter-spacing: .04em; }
+#app #tlMonthRail { padding: 10px 14px 6px; }
+#app #tlMonthRail:has(+ .tl-shell) { margin-bottom: 0; border-radius: 20px 20px 0 0; border-bottom: 0; }
+#tlMonthRail .mrail-head { margin-bottom: 1px; }
+#tlMonthRail .mrail-year-static { font: 700 16px var(--font-display); }
+#tlMonthRail .mrail-track { position: relative; }
+#tlMonthRail .mrail-node { min-width: 50px; }
+#tlMonthRail .is-current .mrail-label { color: var(--accent); font-weight: 700; }
+#tlMonthRail .is-current .mrail-dot { background: var(--accent); box-shadow: 0 0 0 4px var(--accent-soft); }
+#app.with-scenery #logList:not(.is-reading) .tl-shell {
+  background: color-mix(in srgb, var(--surface) calc(var(--user-card-alpha, .84) * 100%), transparent);
+  padding: 12px 11px 6px;
+}
+#app #logList:not(.is-reading) #tlMonthRail + .tl-shell { border-radius: 0 0 20px 20px; border-top: 1px solid var(--folio-line); }
+#logList .tl-swipe-hint { display: none; }
+#logList .tl-bar-left .hint { margin: 0; font-size: 12px; font-variant-numeric: tabular-nums; }
+#logList .tl-bar-right { margin-left: auto; }
+#logList .tl-zoom-btn { min-width: 29px; min-height: 29px; }
+#logList .tl-zoom-bar { border: none; }
+#logList .tl-card:has(.tl-card-cover) {
+  position: relative;
+  isolation: isolate;
+  background: #284352;
+  border: 0;
+  overflow: hidden;
+  border-radius: 15px;
+  min-height: 117px;
+  padding: 15px;
+  justify-content: flex-end;
+  color: #fff;
+  text-shadow: 0 1px 5px #1025388a;
+}
+#logList .tl-card-cover { position: absolute; inset: 0; height: auto; margin: 0; z-index: -1; border-radius: 0; }
+#logList .tl-card-cover::after { background: linear-gradient(180deg, #0c243003 15%, #0a202bca); }
+#logList .tl-card-cover ~ .tl-title { color: white; font: 650 17px/1.5 var(--font-display); letter-spacing: .04em; }
+#logList .tl-card-cover ~ .tl-excerpt { color: white; }
+#logList .tl-card-cover ~ .tl-title + .tl-excerpt { display: none; }
+#app #logList .tl-slot.selected .tl-card { box-shadow: 0 3px 9px #13293430; }
+#logList .tl-outline-title { font-size: 22px; letter-spacing: .035em; }
+#logList .tl-outline-summary { line-height: 1.9; color: var(--fg); opacity: .87; }
+#logList .tl-outline-read-btn { border-radius: 14px; min-height: 41px; }
+#logList .reader-ebook-title { letter-spacing: .04em; line-height: 1.55; margin-top: 13px; }
+#logList .reader-ebook-day { font-size: 19px; color: var(--reader-muted, var(--accent)); }
+#logList .reader-ebook-head { padding-top: 10px; margin-bottom: 21px; }
+#logList .reader-cover-banner { height: clamp(124px, 19dvh, 214px); }
+
+@media (max-width: 368px) {
+  #sceneryHeader #greet { font-size: 12px; letter-spacing: 0; }
+  #writerEntry { padding-inline: 8px; }
+  #writerEntry .writer-entry-btn { gap: 3px; font-size: 12px; }
+  #writerEntry .writer-prompt-title { font-size: 16px; }
+  .folio-hills { width: 34%; }
+  #app #pane-record #revisitCard { padding-inline: 15px; }
+  #revisitCard .revisit-seg button { padding-inline: 10px; }
+  #revisitCard .revisit-seg button[aria-pressed="true"] { font-size: 19px; }
+  #logList .tl-zoom-btn { min-width: 27px; padding-inline: 6px; }
+}
+@media (max-height: 740px) {
+  #scenerySpacer { min-height: 34px; }
+  #app #revisitExcerpt { -webkit-line-clamp: 2; }
+}
+@media (min-width: 940px) {
+  body[data-pane="record"]:not(.writing-open) #app:has(#revisitCard:not([hidden])) { max-width: 1060px; width: 90%; }
+  body:not(.writing-open) #pane-record:not([hidden]):has(#revisitCard:not([hidden])) {
+    display: grid;
+    grid-template-columns: minmax(0, 1.32fr) minmax(0, 1fr);
+    column-gap: 26px;
+    align-items: start;
+  }
+  #pane-record > * { min-width: 0; }
+  #pane-record > .card { grid-column: 2; }
+  #pane-record #scenerySpacer, #pane-record #offlineOutboxRecord { grid-column: 1 / -1; }
+  #pane-record #scenerySpacer { min-height: clamp(70px, 21dvh, 300px); }
+  #app #pane-record #revisitCard { grid-column: 1; grid-row: span 6; padding: 24px 28px 18px; }
+  #revisitCard .revisit-seg button[aria-pressed="true"] { font-size: 26px; }
+  #app #revisitExcerpt { font: 500 19px/2 var(--font-display); margin: 20px 0 25px; -webkit-line-clamp: 5; }
+  #writerEntry { padding: 4px 17px 16px; }
+  .folio-hills { right: -18px; }
+  #writerEntry .writer-entry-prompt { min-height: 84px; }
+  #writerEntry .writer-prompt-title { font-size: 21px; }
+  #navTabs { max-width: 484px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .writer-entry-btn, #btnRevisitLater, #btnRevisitOpen, #btnRevisitNext { transition: transform .18s ease, background-color .18s ease; }
+  .writer-entry-btn:active, #btnRevisitLater:active, #btnRevisitOpen:active, #btnRevisitNext:active { transform: scale(.96); }
+}
+@media (hover: hover) {
+  #writerEntry .writer-entry-btn:not(.is-primary):hover { background: var(--accent-soft); }
+  #revisitCard .btn:hover { background: #ffffff21; }
+}

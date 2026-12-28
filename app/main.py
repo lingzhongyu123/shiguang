@@ -2829,7 +2829,7 @@ async def import_backup(request: Request, tasks: BackgroundTasks):
         raise HTTPException(status_code=400, detail="JSON 解析失败")
     if not isinstance(d, dict) or "entries" not in d or "profile" not in d:
         raise HTTPException(status_code=400, detail="不是有效的拾光备份格式")
-    n_entries = n_pending = n_todos = n_moods = n_abst = 0
+    n_entries = n_pending = n_todos = n_moods = n_abst = n_chapters = 0
     entry_map = {}
     entry_dates = {}
     pending_ref_remaps = []
@@ -3064,13 +3064,33 @@ async def import_backup(request: Request, tasks: BackgroundTasks):
                 h_date = str(hl.get("entryDate") or "").strip()[:10]
                 h_note = str(hl.get("note") or "").strip()[:500]
                 mapped_eid = entry_map.get(hl.get("entryId"))
-                cur.execute("SELECT 1 FROM highlights WHERE quote=%s AND entry_date=%s LIMIT 1", (h_quote, h_date))
+                if mapped_eid is not None:
+                    cur.execute("SELECT 1 FROM highlights WHERE quote=%s AND entry_id=%s LIMIT 1", (h_quote, mapped_eid))
+                else:
+                    cur.execute("SELECT 1 FROM highlights WHERE entry_id IS NULL AND quote=%s AND entry_date=%s AND note=%s LIMIT 1",
+                                (h_quote, h_date, h_note))
                 if cur.fetchone():
                     continue
                 cur.execute(
                     "INSERT INTO highlights(entry_id, entry_date, quote, note, created_at) VALUES(%s, %s, %s, %s, COALESCE(NULLIF(%s,''), to_char(now() AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI:SS')))",
                     (mapped_eid, h_date, h_quote, h_note, str(hl.get("createdAt") or "")),
                 )
+            for ch in d.get("chapters") or []:
+                if not isinstance(ch, dict):
+                    continue
+                start = dates.valid_date(ch.get("startDate"))
+                end = dates.valid_date(ch.get("endDate"))
+                title = str(ch.get("title") or "").strip()
+                if not start or not end or start > end or not title:
+                    raise HTTPException(status_code=400, detail="人生章节缺少标题或日期范围无效")
+                cur.execute("SELECT 1 FROM life_chapters WHERE start_date=%s AND end_date=%s AND title=%s LIMIT 1",
+                            (start, end, title))
+                if cur.fetchone():
+                    continue
+                mapped = list(dict.fromkeys(entry_map[i] for i in ch.get("representativeIds") or []
+                                            if type(i) is int and i in entry_map))
+                db.insert_chapter(cur, {**ch, "title": title, "representativeIds": mapped})
+                n_chapters += 1
             for fl in d.get("futureLetters", []):
                 if not isinstance(fl, dict) or not fl.get("content") or not dates.valid_date(str(fl.get("openDate") or "")):
                     continue
@@ -3085,7 +3105,8 @@ async def import_backup(request: Request, tasks: BackgroundTasks):
                 )
     if (n_entries or prof.get("items")) and db.vector_ok() and config.ZHIPU_API_KEY:
         tasks.add_task(_backfill_embeddings, 60)
-    return {"entries": n_entries, "pending": n_pending, "todos": n_todos, "moods": n_moods, "abstinence": n_abst}
+    return {"entries": n_entries, "pending": n_pending, "todos": n_todos, "moods": n_moods,
+            "abstinence": n_abst, "chapters": n_chapters}
 
 
 class QuickNoteCreate(BaseModel):
@@ -3188,13 +3209,14 @@ def create_highlight(body: HighlightCreate):
                 cur.execute("SELECT id, date FROM entries WHERE id=%s", (entry_id,))
                 erow = cur.fetchone()
                 if erow:
-                    entry_date = entry_date or (erow["date"] or "")[:10]
+                    entry_date = (erow["date"] or "")[:10]
                 else:
                     entry_id = None
-            cur.execute(
-                "SELECT id, entry_id, entry_date, quote, note, created_at FROM highlights WHERE quote=%s AND entry_date=%s LIMIT 1",
-                (quote, entry_date),
-            )
+            if entry_id is not None:
+                cur.execute("SELECT * FROM highlights WHERE quote=%s AND entry_id=%s LIMIT 1", (quote, entry_id))
+            else:
+                cur.execute("SELECT * FROM highlights WHERE entry_id IS NULL AND quote=%s AND entry_date=%s LIMIT 1",
+                            (quote, entry_date))
             existing = cur.fetchone()
             if existing:
                 if note and note != (existing["note"] or ""):

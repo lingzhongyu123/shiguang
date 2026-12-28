@@ -31,7 +31,7 @@ function renderQuickNotes() {
   if (writerBar && writerBarText) {
     if (todayUnmerged.length) {
       writerBar.hidden = false;
-      writerBarText.textContent = "今天有 " + todayUnmerged.length + " 条随手记，可一键并入本篇整理（原记录永久保留）";
+      writerBarText.textContent = "今天有 " + todayUnmerged.length + " 条随手记";
     } else {
       writerBar.hidden = true;
     }

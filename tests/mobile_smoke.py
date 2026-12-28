@@ -109,6 +109,22 @@ def check(page, client, output):
     page.fill("#inRaw", "走到湖边的时候，刚好赶上落日。\n\n以前总想着跑完五公里，今天却想多停一会儿，把这片天看完。")
     assert "草稿已存本机" in page.inner_text("#draftStatus")
     capture("writing")
+    draft = page.input_value("#inRaw")
+    click("#chooseMode")
+    capture("modes")
+    click('[data-mode-value="/深度复盘"]')
+    assert page.input_value("#inMode") == "/深度复盘"
+    assert page.inner_text("#writerModeLabel") == "深度复盘"
+    click("#chooseMode")
+    page.keyboard.press("Escape")
+    assert page.locator("#writerModes").is_hidden()
+    assert page.locator("#inRaw").is_visible()
+    click("#chooseMode")
+    assert page.evaluate("window.__sgHandleBack()")
+    assert page.locator("#inRaw").is_visible()
+    click("#chooseMode")
+    click('[data-mode-value=""]')
+    assert page.input_value("#inRaw") == draft
     page.set_viewport_size({"width": 390, "height": 455})
     capture("short")
     click("#btnWriteDone")
@@ -120,6 +136,13 @@ def check(page, client, output):
     assert page.locator("#navTabs").is_visible()
     click("#btnSettings")
     capture("menu")
+    grip = page.locator("#appMenu .sheet-handle").bounding_box()
+    page.mouse.move(170, grip["y"] + 12)
+    page.mouse.down()
+    page.mouse.move(170, grip["y"] + 112, steps=5)
+    page.mouse.up()
+    page.wait_for_selector("#appMenu", state="hidden")
+    click("#btnSettings")
     # Appearance & Reading settings dialog + favorite scenery
     click("#btnOpenAppearance")
     page.wait_for_selector("#appearanceDialog[open]")
@@ -141,7 +164,15 @@ def check(page, client, output):
     click(".story-source button")
     page.wait_for_selector('#tlReader[data-eid="1"]')
     page.evaluate("window.scrollTo(0, 0)")
+    assert page.get_attribute(".mrail-node.is-current", "data-mrail-ym") == "2026-05"
+    page.wait_for_selector("#toast.show", state="hidden")
     capture("log")
+    page.press('[data-tl-select="1"]', "ArrowLeft")
+    page.wait_for_selector('#tlReader[data-eid="2"]')
+    assert page.get_attribute(".mrail-node.is-current", "data-mrail-ym") == "2026-06"
+    page.keyboard.press("ArrowRight")
+    page.wait_for_selector('#tlReader[data-eid="1"]')
+    assert page.get_attribute(".mrail-node.is-current", "data-mrail-ym") == "2026-05"
     # Tap outline trigger to FLIP-open standalone ebook reader
     click('[data-open-reader="1"]')
     page.wait_for_selector("#logList.is-reading")
@@ -224,6 +255,26 @@ def check(page, client, output):
     click("#btnJournalView")
     click("#navTabs [data-pane=chat]")
     capture("chat")
+    click("#askChips [data-icon=compass]")
+    assert "专注" in page.input_value("#askQuestion")
+    # Simulate a keyboard shrinking the visual viewport while layout height stays fixed.
+    page.evaluate("""() => {
+      Object.defineProperty(visualViewport, "height", { configurable: true, value: 400 });
+      visualViewport.dispatchEvent(new Event("resize"));
+    }""")
+    page.wait_for_selector("#askCard.keyboard-up")
+    assert page.locator("#btnAsk").evaluate("el => el.getBoundingClientRect().bottom <= 400")
+    page.evaluate("""() => {
+      delete visualViewport.height;
+      visualViewport.dispatchEvent(new Event("resize"));
+    }""")
+    assert page.locator("#askCard.keyboard-up").count() == 0
+    page.fill("#askQuestion", "")
+    click(".chat-scope-toggle")
+    page.select_option("#askRange", "7d")
+    assert "7 天" in page.inner_text("#scopeLabel")
+    page.select_option("#askRange", "all")
+    click(".chat-scope-toggle")
     click("#navTabs [data-pane=profile]")
     click("[data-profile-revise]")
     page.fill("#profileRevision", "喜欢清晨在湖边慢跑")

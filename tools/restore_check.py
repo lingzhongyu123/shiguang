@@ -12,11 +12,24 @@ def _entry_sig(entry):
 
 
 def verify_restore_equivalence(backup, first, second):
-    for key in ('entries', 'pending', 'todos', 'events', 'goals', 'moods', 'abstinence', 'unfinishedJobs'):
+    for key in ('entries', 'pending', 'todos', 'events', 'goals', 'moods', 'abstinence', 'unfinishedJobs',
+                'chapters', 'highlights'):
         assert len(first.get(key, [])) == len(second.get(key, [])), 'Repeated import changed count: ' + key
     expected = {_entry_sig(e) for e in backup['entries']}
     actual = {_entry_sig(e) for e in first['entries']}
     assert expected == actual, 'Entry content mismatch'
+
+    def personal_records(data):
+        entries = {e['id']: _entry_sig(e) for e in data['entries']}
+        chapters = [{**{k: v for k, v in ch.items() if k not in ('id', 'representativeIds')},
+                     'sources': [entries[i] for i in ch.get('representativeIds', []) if i in entries]}
+                    for ch in data.get('chapters', [])]
+        highlights = [(entries.get(h.get('entryId')), h.get('entryDate'), h.get('quote'), h.get('note'))
+                      for h in data.get('highlights', [])]
+        return (sorted(json.dumps(ch, sort_keys=True, ensure_ascii=False) for ch in chapters),
+                sorted(highlights, key=str))
+
+    assert personal_records(backup) == personal_records(first) == personal_records(second), 'Chapter or highlight mismatch'
 
     def signatures(data):
         ids = {e['id']: (e.get('date', ''), e.get('mode', ''), e.get('raw', '')) for e in data['entries']}

@@ -516,6 +516,24 @@ def future_letter_to_dict(row, today=""):
     }
 
 
+def insert_chapter(cur, ch):
+    def array(key):
+        return json.dumps(ch.get(key) or [], ensure_ascii=False)
+
+    cur.execute(
+        """INSERT INTO life_chapters(
+             title,start_date,end_date,summary,key_events_json,recurring_confusions_json,
+             key_people_json,representative_ids_json,shifts,open_questions_json,created_at,updated_at)
+           VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,
+              COALESCE(NULLIF(%s,''), to_char(now() AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI:SS')),
+              COALESCE(NULLIF(%s,''), to_char(now() AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI:SS')))
+           RETURNING *""",
+        (ch["title"], ch["startDate"], ch["endDate"], ch.get("summary") or "",
+         array("keyEvents"), array("recurringConfusions"), array("keyPeople"), array("representativeIds"),
+         ch.get("shifts") or "", array("openQuestions"), ch.get("createdAt") or "", ch.get("updatedAt") or ""))
+    return chapter_to_dict(cur.fetchone())
+
+
 def chapter_to_dict(row):
     if isinstance(row, psycopg2.extras.DictRow):
         row = dict(row)

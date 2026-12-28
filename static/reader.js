@@ -5,6 +5,7 @@ var READER_PREFS_KEY = "sg_reader_prefs";
 var READER_SCROLL_KEY = "sg_reader_scroll";
 var _readerPrefs = { size: 18, lh: 2.0, font: "serif", theme: "auto" };
 var _tlNavYear = null;
+var _tlRailMonth = "";
 var _tlScaleRaf = 0;
 var _readerChromeHidden = false;
 var _readerLastTap = 0;
@@ -252,6 +253,9 @@ function collectAvailableYears() {
 }
 
 function buildMonthRailHtml(activeYm) {
+  // 在同一篇下允许独立浏览其他年份；换月后重新跟随正文。
+  if (_tlRailMonth !== activeYm) _tlNavYear = null;
+  _tlRailMonth = activeYm;
   var now = new Date();
   var curYear = now.getFullYear();
   var curMonth = now.getMonth() + 1;
@@ -280,7 +284,8 @@ function buildMonthRailHtml(activeYm) {
         (selected ? " is-selected" : "") +
         (current ? " is-current" : "") +
         (hasData ? " has-data" : "") +
-        '" data-mrail-ym="' + ym + '" aria-pressed="' + (selected ? "true" : "false") + '">' +
+        '" data-mrail-ym="' + ym + '"' + (current ? ' aria-current="true"' : '') +
+        ' aria-pressed="' + (selected ? "true" : "false") + '">' +
         '<span class="mrail-label">' + m + '月</span>' +
         '<span class="mrail-dot" aria-hidden="true"></span>' +
         '<span class="mrail-emoji" aria-hidden="true">' + (moodObj ? esc(moodObj.emoji) : "&nbsp;") + '</span>' +
@@ -305,6 +310,16 @@ function buildMonthRailHtml(activeYm) {
       '<button type="button" id="btnJumpMonth">查看</button>' +
     '</div>' +
   '</div>';
+}
+
+function syncMonthRail(entry) {
+  if (state.selectedDate || state.selectedMonth || !entry.date) return;
+  var rail = $("tlMonthRail");
+  if (!rail || _tlRailMonth === entry.date.slice(0, 7)) return;
+  // 只更新月份栏，保留横向滚动位置和当前卡片焦点。
+  rail.outerHTML = timelinePickerHtml(entry);
+  bindMonthTools();
+  bindMonthRailEvents();
 }
 
 function bindMonthRailEvents() {
@@ -359,9 +374,10 @@ function updateTimelineFocusScale() {
     var r = slot.getBoundingClientRect();
     var center = r.left + r.width * 0.35;
     var dist = Math.min(1, Math.abs(center - anchorX) / Math.max(180, trackRect.width * 0.72));
+    if (card.getAttribute("aria-selected") === "true") dist = 0;
     var scale = 1 - dist * 0.06;
     var opacity = 1 - dist * 0.28;
-    card.style.transform = "scale(" + scale.toFixed(3) + ")";
+    card.style.transform = dist ? "scale(" + scale.toFixed(3) + ")" : "";
     card.style.opacity = opacity.toFixed(3);
   });
 }

@@ -2107,6 +2107,65 @@ class EndpointFeatureTests(unittest.TestCase):
         self.assertEqual(self.client.delete(f"/api/future-letters/{lid}").status_code, 200)
         self.assertEqual(self.client.delete(f"/api/future-letters/{lid}").status_code, 404)
 
+    def test_chapter_restore_and_same_day_quotes_keep_their_own_sources(self):
+        from tools.restore_check import verify_restore_equivalence
+        a = self._insert_entry("2026-06-01", "第一篇", "早上：想一想")
+        b = self._insert_entry("2026-06-01", "第二篇", "晚上：想一想")
+        for eid, note in [(a, "科研"), (b, "生活")]:
+            response = self.client.post("/api/highlights", json={
+                "quote": "想一想", "entryId": eid, "note": note, "entryDate": "1999-01-01"})
+            self.assertEqual(response.json()["entryId"], eid)
+            self.assertEqual(response.json()["entryDate"], "2026-06-01")
+        self.assertEqual(len(self.client.get("/api/highlights").json()), 2)
+        self.sqlite_conn.execute(
+            "INSERT INTO life_chapters(title,start_date,end_date,summary,representative_ids_json,key_events_json)"
+            " VALUES(?,?,?,?,?,?)", ("手动名称", "2026-06-01", "2026-06-02", "回顾", json.dumps([b, a]), '["早上"]'))
+        self.sqlite_conn.commit()
+        backup = self.client.get("/api/export/json").json()
+        self.sqlite_conn.executescript("DELETE FROM highlights; DELETE FROM life_chapters; DELETE FROM entries;")
+        copies = []
+        for count in (1, 0):
+            response = self.client.post("/api/import", json=backup)
+            self.assertEqual(response.json()["chapters"], count)
+            copies.append(self.client.get("/api/export/json").json())
+        self.assertNotEqual(copies[0]["chapters"][0]["representativeIds"], [b, a])
+        verify_restore_equivalence(backup, *copies)
+
+    def test_generated_chapters_only_fill_gaps_and_link_in_range(self):
+        old = self._insert_entry("2026-01-01", "一月", "一月")
+        new = self._insert_entry("2026-03-01", "三月", "三月")
+        self._insert_entry("2026-04-01", "四月", "四月")
+        self.sqlite_conn.execute("INSERT INTO life_chapters(title,start_date,end_date) VALUES('保留手动名','2026-01-01','2026-01-31')")
+        self.sqlite_conn.commit()
+        model = {"chapters": [
+            {"title":"覆盖旧章节", "startDate":"2026-01-01", "endDate":"2026-03-31", "representativeIds":[new]},
+            {"title":"三月", "startDate":"2026-03-01", "endDate":"2026-03-31", "representativeIds":[old, new]}]}
+        with patch.object(llm, "call_glm", return_value=json.dumps(model)):
+            for _ in range(2):
+                result = self.client.post("/api/chapters/generate").json()["chapters"]
+                self.assertEqual([ch["title"] for ch in result], ["保留手动名", "三月"])
+                self.assertEqual(result[1]["representativeIds"], [new])
+
+    def test_past_self_rejects_future_quotes_and_review_needed_memory(self):
+        early = self._insert_entry("2026-01-01", "还没决定", "还没决定")
+        later = self._insert_entry("2026-06-01", "我已经决定了", "我已经决定了")
+        self.sqlite_conn.execute("INSERT INTO archive(section,text,status,review_needed) VALUES('长期背景','旧画像禁止送出','active',1)")
+        self.sqlite_conn.commit()
+        model = {"perspectives":[
+            {"periodId":1, "periodLabel":"六月", "speculation":"错误结论",
+             "quotes":[{"id":early,"quote":"还没决定"},{"id":later,"quote":"我已经决定了"}]},
+            {"periodId":2, "speculation":"无依据的猜测", "quotes":[]}], "contrastNote":"错误对照"}
+        with patch.object(llm, "call_glm", return_value=json.dumps(model)):
+            result = self.client.post("/api/reflections/past-self", json={"question":"我的想法"}).json()
+        self.assertEqual(result["contrastNote"], "")
+        self.assertIn("2026-01-01", result["perspectives"][0]["periodLabel"])
+        for p in result["perspectives"]:
+            self.assertFalse(p["grounded"])
+            self.assertIn("暂不做推测", p["speculation"])
+        with patch.object(llm, "call_glm", return_value='{"revisions":[]}') as mock:
+            self.client.post("/api/reflections/self-correction").raise_for_status()
+            self.assertNotIn("旧画像禁止送出", mock.call_args.args[0])
+
     def test_life_chapters_and_all_self_iteration_reflections_verify_evidence(self):
         e1 = self._insert_entry(
             "2026-10-08",
@@ -2153,7 +2212,7 @@ class EndpointFeatureTests(unittest.TestCase):
         # 2) Past-Self: keeps verified quote, drops hallucination
         ps_reply = {
             "perspectives": [
-                {"periodLabel": "十月", "speculation": "当时可能会先担心老师不回复。",
+                {"periodId": 1, "speculation": "当时可能会先担心老师不回复。",
                  "quotes": [{"id": e1, "quote": "我感觉老师大概率不会回复我。"}, {"id": e1, "quote": "编造的话"}]},
             ],
             "contrastNote": "从犹豫转向主动尝试。",

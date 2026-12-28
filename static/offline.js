@@ -34,15 +34,12 @@ function idbRun(storeName, mode, fn) {
     if (!d) return null;
     return new Promise(function (resolve, reject) {
       var tx = d.transaction(storeName, mode);
+      if (d.close) d.close();
       var store = tx.objectStore(storeName);
       var req = fn(store);
-      if (!req) {
-        tx.oncomplete = function () { resolve(true); };
-        tx.onerror = function () { reject(tx.error); };
-        return;
-      }
-      req.onsuccess = function () { resolve(req.result); };
-      req.onerror = function () { reject(req.error); };
+      // put 请求成功后事务仍可能因空间不足而回滚。只在提交完成后确认。
+      tx.oncomplete = function () { resolve(req && req.result !== undefined ? req.result : true); };
+      tx.onabort = tx.onerror = function () { reject(tx.error); };
     });
   }).catch(function () { return null; });
 }
@@ -64,9 +61,12 @@ function saveOfflineVault(data) {
     revisit: data.revisit !== undefined ? data.revisit : null,
     savedAt: new Date().toISOString()
   };
-  _offlineVaultStats = { entries: snap.entries.length, savedAt: snap.savedAt };
-  updateOfflinePrivacyStatus();
-  return idbRun("vault", "readwrite", function (s) { return s.put(snap, "bootstrap"); }).then(function () { return true; });
+  return idbRun("vault", "readwrite", function (s) { return s.put(snap, "bootstrap"); }).then(function (key) {
+    if (key !== "bootstrap") return false;
+    _offlineVaultStats = { entries: snap.entries.length, savedAt: snap.savedAt };
+    updateOfflinePrivacyStatus();
+    return true;
+  });
 }
 
 function loadOfflineVault() {
@@ -79,24 +79,21 @@ function loadOfflineVault() {
   });
 }
 
-function clearOfflineVault(clearOutbox) {
+function clearOfflineVault() {
+  // 待同步队列可能是原文唯一副本，不能随登录会话或历史缓存一起清理。
   _offlineVaultStats = { entries: 0, savedAt: "" };
-  var p1 = idbRun("vault", "readwrite", function (s) { return s.clear(); });
-  var p2 = clearOutbox
-    ? idbRun("outbox", "readwrite", function (s) { return s.clear(); }).then(function () {
-        _offlineOutbox = [];
-        renderOfflineOutbox();
-      })
-    : Promise.resolve();
   updateOfflinePrivacyStatus();
-  return Promise.all([p1, p2]);
+  return idbRun("vault", "readwrite", function (s) { return s.clear(); });
 }
 
 function loadOfflineOutbox() {
   return idbRun("outbox", "readonly", function (s) { return s.getAll(); }).then(function (list) {
-    _offlineOutbox = Array.isArray(list)
-      ? list.sort(function (a, b) { return (b.createdAt || "").localeCompare(a.createdAt || ""); })
-      : [];
+    if (!Array.isArray(list)) return _offlineOutbox;
+    // 页面关闭前可能已经发出请求。用相同 request_id 重试，服务器会返回原任务。
+    if (!_flushingOutbox) list.forEach(function (item) {
+      if (item.status === "processing") item.status = "queued";
+    });
+    _offlineOutbox = list.sort(function (a, b) { return (b.createdAt || "").localeCompare(a.createdAt || ""); });
     renderOfflineOutbox();
     updateOfflinePrivacyStatus();
     return _offlineOutbox;
@@ -123,7 +120,7 @@ function enqueueOfflineSubmission(payload) {
     error: ""
   };
   return idbRun("outbox", "readwrite", function (s) { return s.put(item); }).then(function (ok) {
-    // 即使在无 IDB 的内存环境，也保证内存中保留去重队列
+    if (ok !== item.request_id) return null;
     var idx = _offlineOutbox.findIndex(function (x) { return x.request_id === item.request_id; });
     if (idx >= 0) _offlineOutbox[idx] = item;
     else _offlineOutbox.unshift(item);
@@ -142,10 +139,13 @@ function updateOfflineOutboxItem(reqId, patch) {
 }
 
 function removeOfflineOutboxItem(reqId) {
-  _offlineOutbox = _offlineOutbox.filter(function (x) { return x.request_id !== reqId; });
-  renderOfflineOutbox();
-  updateOfflinePrivacyStatus();
-  return idbRun("outbox", "readwrite", function (s) { return s.delete(reqId); });
+  return idbRun("outbox", "readwrite", function (s) { return s.delete(reqId); }).then(function (ok) {
+    if (!ok) return false;
+    _offlineOutbox = _offlineOutbox.filter(function (x) { return x.request_id !== reqId; });
+    renderOfflineOutbox();
+    updateOfflinePrivacyStatus();
+    return true;
+  });
 }
 
 function offlineStatusBadgeHtml(status) {
@@ -214,7 +214,7 @@ function renderOfflineOutbox() {
               (it.status === "failed" || it.status === "queued"
                 ? '<button type="button" class="btn ghost small" data-off-retry="' + esc(it.request_id) + '">↻ 重新尝试</button>'
                 : '') +
-              '<button type="button" class="btn ghost small jot-del-btn" data-off-del="' + esc(it.request_id) + '">移除</button>' +
+              (_flushingOutbox ? '' : '<button type="button" class="btn ghost small jot-del-btn" data-off-del="' + esc(it.request_id) + '">移除</button>') +
             '</div>' +
           '</div>' +
         '</details>';
@@ -234,7 +234,7 @@ function renderOfflineOutbox() {
     box.querySelectorAll("[data-off-del]").forEach(function (b) {
       b.onclick = function () {
         if (!confirm("从本机队列移除这篇尚未同步的日记？移除后无法恢复。")) return;
-        removeOfflineOutboxItem(b.dataset.offDel).then(function () { toast("已从本机队列移除"); });
+        removeOfflineOutboxItem(b.dataset.offDel).then(function (ok) { toast(ok ? "已从本机队列移除" : "移除失败，请重试"); });
       };
     });
   });
@@ -248,15 +248,20 @@ function flushOfflineOutbox(manual, onlyReqId) {
   }
   var targets = _offlineOutbox.filter(function (it) {
     if (onlyReqId && it.request_id !== onlyReqId) return false;
-    return it.status === "queued" || it.status === "failed";
+    return it.status === "queued" || it.status === "processing" || (manual && it.status === "failed");
   });
   if (!targets.length) return Promise.resolve(0);
 
   _flushingOutbox = true;
+  var generation = _sessionGeneration;
   renderOfflineOutbox();
   var synced = 0;
 
   function step(idx) {
+    if (generation !== _sessionGeneration) {
+      _flushingOutbox = false;
+      return Promise.resolve(synced);
+    }
     if (idx >= targets.length) {
       _flushingOutbox = false;
       renderOfflineOutbox();
@@ -270,7 +275,8 @@ function flushOfflineOutbox(manual, onlyReqId) {
     }
     var item = targets[idx];
     return updateOfflineOutboxItem(item.request_id, { status: "processing", error: "" })
-      .then(function () {
+      .then(function (saved) {
+        if (!saved || generation !== _sessionGeneration) throw new Error("会话已更换");
         return api("POST", "/api/process", {
           raw: item.raw,
           mode: item.mode,
@@ -279,19 +285,22 @@ function flushOfflineOutbox(manual, onlyReqId) {
         });
       })
       .then(function (res) {
-        synced++;
-        return removeOfflineOutboxItem(item.request_id).then(function () {
+        if (!res || !res.jobId) throw new Error("服务器未确认接收");
+        return removeOfflineOutboxItem(item.request_id).then(function (removed) {
+          if (!removed) throw new Error("已接收，本机队列清理失败，请重试");
+          synced++;
           if (res && res.jobId) pollJob(res.jobId, null);
         });
       })
       .catch(function (err) {
-        if (err && err.message === "未登录") {
+        if (generation !== _sessionGeneration || (err && err.message === "未登录")) {
+          item.status = "queued";
           _flushingOutbox = false;
           renderOfflineOutbox();
           return;
         }
         return updateOfflineOutboxItem(item.request_id, {
-          status: "failed",
+          status: isLikelyNetworkError(err) ? "queued" : "failed",
           error: (err && err.message) || "同步失败，点击重试"
         });
       })

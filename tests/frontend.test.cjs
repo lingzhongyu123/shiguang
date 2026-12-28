@@ -1297,7 +1297,7 @@ test('explore & growth modules: covers, filmstrip, 4-scale zoom, parallel time, 
   assert.ok(children.some(el => /第一次主动联系导师/.test(el.innerHTML)));
 });
 
-test('phase 3: offline IndexedDB vault read, multi-entry dedup outbox, auto-sync, and 401/logout wipe',async()=>{
+test('offline storage commits, interrupted sync and logout preserve unsynced originals',async()=>{
   const offlineSrc = fs.readFileSync('static/offline.js', 'utf8');
   const stores = { vault: new Map(), outbox: new Map() };
   function fakeReq(result) {
@@ -1322,6 +1322,7 @@ test('phase 3: offline IndexedDB vault read, multi-entry dedup outbox, auto-sync
               };
             }
           };
+          setImmediate(() => tx.oncomplete && tx.oncomplete());
           return tx;
         }
       };
@@ -1373,10 +1374,43 @@ test('phase 3: offline IndexedDB vault read, multi-entry dedup outbox, auto-sync
   assert.equal(c._offlineOutbox[0].raw, '离线第二篇');
   assert.match(e('offlineOutboxRecord').innerHTML, /↻ 重新尝试/);
 
-  // 3) Logout / 401 wipes offline vault completely
-  await c.clearOfflineVault(true);
+  // 3) Logout purges history only. A previously interrupted POST reuses its original ID.
+  await c.updateOfflineOutboxItem('req-2', {status:'processing'});
+  await c.showLogin();
   assert.equal(stores.vault.size, 0);
-  assert.equal(stores.outbox.size, 0);
+  assert.equal(stores.outbox.size, 1);
+  await c.loadOfflineOutbox();
+  assert.equal(c._offlineOutbox[0].status,'queued');
+  c.api = async (_, path, body) => {
+    assert.equal(body.request_id,'req-2');
+    assert.equal(body.raw,'离线第二篇');
+    return {jobId:'req-2'};
+  };
+  assert.equal(await c.flushOfflineOutbox(false),1);
+  assert.equal(stores.outbox.size,0);
+});
+
+test('a failed offline commit keeps text, draft and retry id',async()=>{
+  const {context:c,element:e,data}=harness({navigator:{onLine:false}});
+  vm.runInContext(fs.readFileSync('static/offline.js','utf8'),c);
+  for(const fail of ['unavailable','abort']){
+    if(fail==='abort') c.openOfflineDB=async()=>({
+      transaction(){
+        const tx={objectStore:()=>({put:item=>({result:item.request_id})})};
+        setImmediate(()=>tx.onabort());
+        return tx;
+      }
+    });
+    e('inRaw').value='断网原文';
+    e('btnProcess').onclick();
+    await new Promise(resolve=>setTimeout(resolve,15));
+    assert.equal(e('inRaw').value,'断网原文');
+    assert.equal(data.get('sg_draft'),'断网原文');
+    assert.equal(JSON.parse(data.get('sg_submission')).raw,'断网原文');
+    assert.match(e('procHint').textContent,/离线保存失败/);
+    assert.equal(c._offlineOutbox.length,0);
+    assert.equal(e('btnProcess').disabled,false);
+  }
 });
 
 test('phase 4: appearance settings, scenery favorites, solid mode, motion tiers, scroll retention & card action sheet',()=>{

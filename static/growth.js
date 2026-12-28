@@ -25,8 +25,8 @@ function bindOpenEidButtons(root) {
 /* ---- 8. 人生章节自动划分 ---- */
 function renderChaptersView(panel, statusEl) {
   var chapters = Array.isArray(state.chapters) ? state.chapters : [];
-  statusEl.innerHTML = '<span>按真实记录自动梳理的个人阶段（可重命名、合并或删除）。</span> ' +
-    '<button type="button" class="btn small" id="btnGenChapters" style="margin-left:6px">' + (chapters.length ? '重新自动划分' : '自动划分人生章节') + '</button>';
+  statusEl.innerHTML = '<span>仅补充未划分的日期，保留已有章节。</span> ' +
+    '<button type="button" class="btn small" id="btnGenChapters" style="margin-left:6px">' + (chapters.length ? '补充未划分时段' : '自动划分人生章节') + '</button>';
 
   $("btnGenChapters").onclick = function () {
     var b = $("btnGenChapters");
@@ -34,7 +34,7 @@ function renderChaptersView(panel, statusEl) {
     b.textContent = "正在梳理阶段…";
     api("POST", "/api/chapters/generate").then(function (res) {
       state.chapters = res.chapters || [];
-      if (res.message && !state.chapters.length) toast(res.message);
+      if (res.message) toast(res.message);
       if (typeof window._openReflectionPanel === "function") window._openReflectionPanel(null, false, "chapters");
     }).catch(function (e) {
       toast(e.message || "章节生成失败");
@@ -160,7 +160,7 @@ function renderPastSelfView(panel, statusEl) {
       var html = (data.contrastNote ? '<div class="corr-revised" style="margin-bottom:10px"><b>跨期对照：</b>' + esc(data.contrastNote) + '</div>' : '');
       html += list.map(function (p) {
         return '<div class="ps-period">' +
-          '<div class="ps-head"><strong>' + esc(p.periodLabel) + '</strong><span class="chip">AI 基于当时记录推测</span></div>' +
+          '<div class="ps-head"><strong>' + esc(p.periodLabel) + '</strong><span class="chip">' + (p.grounded ? 'AI 基于当时记录推测' : '依据不足') + '</span></div>' +
           '<p class="ps-spec">' + esc(p.speculation) + '</p>' +
           '<div class="corr-ev-title">当时真实写下的原文依据</div>' +
           renderQuoteChips(p.quotes, "该时期无直接对应原文") +

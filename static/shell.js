@@ -141,7 +141,7 @@ function sizeWriter() {
     };
   });
   document.addEventListener("keydown", function (e) {
-    if (e.key !== "Escape" || menu.open) return;
+    if (e.key !== "Escape" || menu.open || document.querySelector("dialog[open]")) return;
     if (setFocusWriter(false)) { e.preventDefault(); return; }
     if (!_readingMode && setLogPanel(null)) {
       e.preventDefault();

@@ -1,17 +1,31 @@
 /* 拾光 PWA 离线外壳 Service Worker：仅缓存静态壳与已访问风景图，绝不缓存 /api/* 隐私响应。 */
-const SHELL_CACHE = "shiguang-shell-v1";
+const SHELL_CACHE = "shiguang-shell-v2";
 const SCENERY_CACHE = "shiguang-scenery-v1";
 const CORE_ASSETS = [
-  "/",
   "/manifest.webmanifest",
   "/icon192.png",
   "/icon512.png"
 ];
 
+// 只在所有版本化脚本和样式可离线读取后才替换入口。失败时保留上一份可用页面。
+async function cacheShell(response) {
+  if (!response.ok) throw new Error("无法缓存入口");
+  const html = await response.clone().text();
+  const assets = [...html.matchAll(/(?:href|src)="(\/[\w.-]+\.(?:js|css)(?:\?v=[\w.-]+)?)"/g)].map(m => m[1]);
+  if (!assets.some(p => p.startsWith("/app.js")) || !assets.some(p => p.startsWith("/offline.js"))) {
+    throw new Error("入口缺少必要资源");
+  }
+  const cache = await caches.open(SHELL_CACHE);
+  const missing = [];
+  for (const url of new Set([...CORE_ASSETS, ...assets])) {
+    if (!await cache.match(url)) missing.push(url);
+  }
+  if (missing.length) await cache.addAll(missing);
+  await cache.put("/", response);
+}
+
 self.addEventListener("install", (event) => {
-  event.waitUntil(
-    caches.open(SHELL_CACHE).then((cache) => cache.addAll(CORE_ASSETS)).then(() => self.skipWaiting())
-  );
+  event.waitUntil(fetch("/", {cache:"reload"}).then(cacheShell).then(() => self.skipWaiting()));
 });
 
 self.addEventListener("activate", (event) => {
@@ -19,7 +33,7 @@ self.addEventListener("activate", (event) => {
     caches.keys().then((keys) =>
       Promise.all(
         keys
-          .filter((k) => k !== SHELL_CACHE && k !== SCENERY_CACHE)
+          .filter((k) => k.startsWith("shiguang-shell-") && k !== SHELL_CACHE)
           .map((k) => caches.delete(k))
       )
     ).then(() => self.clients.claim())
@@ -37,17 +51,12 @@ self.addEventListener("fetch", (event) => {
 
   // 页面导航：网络优先，离线回退缓存外壳
   if (req.mode === "navigate") {
-    event.respondWith(
-      fetch(req)
-        .then((res) => {
-          if (res && res.ok) {
-            const copy = res.clone();
-            caches.open(SHELL_CACHE).then((c) => c.put("/", copy)).catch(() => {});
-          }
-          return res;
-        })
-        .catch(() => caches.match("/") || caches.match("/index.html"))
-    );
+    const live = fetch(req);
+    event.waitUntil(live.then(res => res.ok && cacheShell(res.clone())).catch(() => {}));
+    event.respondWith(live.then(res => {
+      if (!res.ok) throw new Error("入口暂不可用");
+      return res;
+    }).catch(() => caches.open(SHELL_CACHE).then(cache => cache.match("/"))));
     return;
   }
 
