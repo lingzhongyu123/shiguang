@@ -42,7 +42,18 @@
 #btnStoryBack { flex-shrink: 0; white-space: nowrap; }
 .story-sub { margin: 3px 0 0; font-size: 12.5px; color: var(--scenery-muted); }
 .story-status { margin: 8px 0 12px; font-size: 13px; color: var(--scenery-muted); }
-.story-status .story-refresh { min-height: 36px; margin: 4px 0 0 4px; border-radius: 18px; }
+.story-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 12px;
+}
+.story-controls strong { margin-right: auto; color: var(--accent); font-size: 14px; }
+.story-controls .btn { border-radius: 20px; min-height: 38px; padding: 6px 11px; }
+.story-controls .story-refresh { background: transparent; color: var(--scenery-muted); }
+.story-controls .story-switch { background: var(--accent); color: var(--surface); }
+.story-controls .btn:disabled { opacity: .55; }
 .story-preview { margin: 16px 0 8px; }
 .story-preview h3 { margin: 0 0 10px; font: 650 18px/1.5 var(--font-display); }
 .story-preview button {

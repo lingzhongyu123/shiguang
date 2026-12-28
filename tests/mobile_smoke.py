@@ -76,6 +76,19 @@ def check(page, client, output):
         if output:
             page.screenshot(path=output / (name + ".png"))
 
+    def check_story_modes():
+        page.wait_for_selector(".story-switch:enabled")
+        page.wait_for_selector(".story-point")
+        assert page.inner_text(".story-controls strong") == "快速结果"
+        assert page.inner_text(".story-switch") == "深度重算"
+        before = llm.call_glm.call_count
+        click(".story-switch")
+        page.wait_for_selector('.story-controls strong:text-is("深度结果")')
+        assert llm.call_glm.call_args.kwargs["thinking"] and llm.call_glm.call_args.kwargs["deep"]
+        click(".story-switch")
+        page.wait_for_selector('.story-controls strong:text-is("快速结果")')
+        assert llm.call_glm.call_count == before + 1
+
     page.on("pageerror", lambda e: errors.append(str(e)))
     page.set_default_timeout(5000)
     page.route("**/*", handle)
@@ -163,6 +176,7 @@ def check(page, client, output):
     click("#btnRevisitLater")
     page.wait_for_selector(".story-refresh")
     click(".story-refresh")
+    check_story_modes()
     click(".story-point")
     page.wait_for_selector(".story-source mark")
     capture("story")
@@ -255,7 +269,7 @@ def check(page, client, output):
     click("#btnCardSheetClose")
     click("#btnJournalView")
     click("#btnTopicView")
-    page.wait_for_selector(".story-point")
+    check_story_modes()
     capture("topics")
     click("#btnJournalView")
     click("#navTabs [data-pane=chat]")

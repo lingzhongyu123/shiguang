@@ -7,12 +7,12 @@ from app import llm
 
 
 class TimeoutTests(unittest.TestCase):
-    def run_call(self, outcomes, deep=False):
+    def run_call(self, outcomes, deep=False, **options):
         client = AsyncMock()
         client.post.side_effect = outcomes
         client.__aenter__.return_value = client
         with patch.object(llm.config, 'ZHIPU_API_KEY', 'fake'), patch.object(llm.httpx, 'AsyncClient', return_value=client) as factory:
-            result = llm.call_glm('private diary', deep)
+            result = llm.call_glm('private diary', deep, **options)
         return result, client, factory
 
     def response(self):
@@ -31,6 +31,20 @@ class TimeoutTests(unittest.TestCase):
         self.assertEqual(body['reasoning_effort'], 'low')
         self.assertEqual(body['thinking'], {'type': 'enabled'})
         self.assertEqual(body['max_tokens'], 32768)
+
+    def test_reflection_opt_out_only_affects_explicit_calls(self):
+        for key in ("", "fake"):
+            with self.subTest(deepseek=bool(key)), patch.object(llm.config, "DEEPSEEK_API_KEY", key), \
+                    patch.object(llm.config, "GLM_MODEL", "glm-5.3-flash"):
+                _, fast, _ = self.run_call([self.response()], mode="/快速", thinking=False)
+                payload = fast.post.call_args.kwargs["json"]
+                self.assertEqual(payload["thinking"], {"type": "disabled"})
+                self.assertNotIn("reasoning_effort", payload)
+                self.assertEqual(payload["response_format"], {"type": "json_object"})
+                _, daily, _ = self.run_call([self.response()], mode="/快速")
+                self.assertEqual(daily.post.call_args.kwargs["json"]["thinking"], {"type": "enabled"})
+                _, deep, _ = self.run_call([self.response()], mode="/快速", deep=True)
+                self.assertEqual(deep.post.call_args.kwargs["json"]["reasoning_effort"], "high")
 
     def test_deep_uses_high_reasoning(self):
         with patch.object(llm.config, 'GLM_MODEL', 'glm-5.3-flash'), patch.object(llm.config, 'GLM_MODEL_DEEP', 'glm-5.3'):

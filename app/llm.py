@@ -290,7 +290,7 @@ def output_budget(mode="", deep=False):
     return 16384 if mode in ("/只润色", "/快速") else 32768
 
 
-def call_glm(user_prompt, deep=False, on_preview=None, mode="", metrics=None, system_prompt=None, preview_field="polished"):
+def call_glm(user_prompt, deep=False, on_preview=None, mode="", metrics=None, system_prompt=None, preview_field="polished", *, thinking=True):
     started = time.monotonic()
     trace = uuid.uuid4().hex[:12]
     model = model_for(deep)
@@ -299,6 +299,8 @@ def call_glm(user_prompt, deep=False, on_preview=None, mode="", metrics=None, sy
     async def bounded():
         try:
             extra = {"preview_field": preview_field} if preview_field != "polished" else {}
+            if not thinking:
+                extra["thinking"] = False
             return await asyncio.wait_for(_call_glm(user_prompt, deep, trace, on_preview, mode, metrics, system_prompt, **extra), timeout=budget)
         except asyncio.TimeoutError:
             raise LLMError("模型处理超时（%s，限时 %s 秒），原文已保存，可稍后重新处理" % (model, budget)) from None
@@ -311,7 +313,7 @@ def call_glm(user_prompt, deep=False, on_preview=None, mode="", metrics=None, sy
     return result
 
 
-async def _call_glm(user_prompt, deep=False, trace='', on_preview=None, mode='', metrics=None, system_prompt=None, preview_field='polished'):
+async def _call_glm(user_prompt, deep=False, trace='', on_preview=None, mode='', metrics=None, system_prompt=None, preview_field='polished', *, thinking=True):
     metrics = metrics if metrics is not None else {}
     key = config.DEEPSEEK_API_KEY or config.ZHIPU_API_KEY
     url = "https://api.deepseek.com/chat/completions" if config.DEEPSEEK_API_KEY else API_URL
@@ -330,13 +332,11 @@ async def _call_glm(user_prompt, deep=False, trace='', on_preview=None, mode='',
         "temperature": 0.5,
         "max_tokens": output_budget(mode, deep),
     }
-    if "glm-5" in model:
-        # GLM-5.3 uses top-level reasoning_effort; thinking.level is ineffective.
-        body["thinking"] = {"type": "enabled"}
-        body["reasoning_effort"] = "high" if deep else "low"
-    if config.DEEPSEEK_API_KEY:
-        body["thinking"] = {"type": "enabled"}
-        body["reasoning_effort"] = "high" if deep else "low"
+    if config.DEEPSEEK_API_KEY or "glm-5" in model:
+        # 快速回看显式关闭思考；其他调用（包括日记 /快速）沿用原设置。
+        body["thinking"] = {"type": "enabled" if thinking else "disabled"}
+        if thinking:
+            body["reasoning_effort"] = "high" if deep else "low"
     body["response_format"] = {"type": "json_object"}  # 强制合法 JSON,防止 flash 吐坏格式
     headers = {"Authorization": "Bearer " + key}
     # 一次生成可使用完整预算；读超时不重新生成，避免浪费已等待的时间。
@@ -390,7 +390,8 @@ async def _call_glm(user_prompt, deep=False, trace='', on_preview=None, mode='',
         except (KeyError, IndexError, ValueError):
             break
         if content.strip():
-            metrics.update(model=model, reasoning_effort=body.get("reasoning_effort"), output_budget=body["max_tokens"])
+            metrics.update(model=model, thinking=body.get("thinking", {}).get("type"),
+                           reasoning_effort=body.get("reasoning_effort"), output_budget=body["max_tokens"])
             logger.warning("glm_metrics trace=%s metrics=%s", trace, metrics)
             return content
         last_err = LLMError("GLM 返回了空正文(推理耗尽输出额度)")

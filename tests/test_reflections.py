@@ -179,6 +179,40 @@ class ReflectionTests(unittest.TestCase):
         self.conn.execute("DELETE FROM entries WHERE id=?", (a,))
         self.assertEqual(self.request(entryId=a).status_code, 404)
 
+    def test_fast_parts_and_deep_results_are_independent_for_both_views(self):
+        a = self.add("2026-02-01", "准备换方向。", "我不想换方向。", edited=True)
+        b = self.add("2026-02-05", "先试一周。")
+        fast = self.thread()
+        fast["points"] = [{"id": a, "part": 1}, {"id": b, "part": 1}]
+        deep = dict(self.thread((a, "我不想换方向"), (b, "先试一周")), insight="看起来仍在尝试。")
+        for body in ({}, {"entryId": a}):
+            with self.subTest(body=body):
+                quick = self.request(fast, **body)
+                self.assertEqual(quick.headers["X-Reflection-Mode"], "fast")
+                self.assertFalse(self.model.call_args.kwargs["thinking"])
+                self.assertFalse(self.model.call_args.kwargs["deep"])
+                self.assertEqual(quick.json()["threads"][0]["points"][0]["quote"], "我不想换方向。")
+                detailed = self.request(deep, deep=True, **body)
+                self.assertEqual(detailed.headers["X-Reflection-Mode"], "deep")
+                self.assertTrue(self.model.call_args.kwargs["thinking"])
+                self.assertTrue(self.model.call_args.kwargs["deep"])
+                self.assertEqual(detailed.json()["threads"][0]["insight"], deep["insight"])
+                self.assertEqual(self.request(**body).json(), quick.json())
+                self.assertEqual(self.request(deep=True, **body).json(), detailed.json())
+        self.assertEqual(self.model.call_count, 4)
+
+    def test_bad_part_rejects_whole_thread_and_preserves_unpunctuated_voice(self):
+        a = self.add("2026-02-01", "甲" * 200 + "我不想换方向")
+        b = self.add("2026-02-05", "我继续留在这里。")
+        for point in ({"part": 1}, {"part": 0}, {"part": 2}, {"part": True},
+                      {"part": 1, "quote": "想换方向"}, {"quote": "想换方向"}):
+            thread = self.thread()
+            thread["points"] = [dict(point, id=a), {"id": b, "part": 1}]
+            self.assertEqual(self.request(thread).json()["threads"], [])
+        thread["points"][0] = {"id": a, "quote": "我不想换方向"}
+        self.assertEqual(self.request(thread).json()["threads"][0]["points"][0]["quote"], "我不想换方向")
+        self.assertEqual(self.request(thread, deep=True).json()["threads"], [])
+
     def test_stream_and_reopen_share_running_analysis(self):
         a = self.add("2026-02-01", "旧说法", "准备参加运动会", edited=True)
         self.add("2026-02-01", "同日不算后续")

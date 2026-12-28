@@ -213,7 +213,7 @@ function openStoryView(entryId, fromRecord, mode) {
     return box;
   }
 
-  function openPanel(entryId, fromRecord, mode, refresh) {
+  function openPanel(entryId, fromRecord, mode) {
     if (_editingEntry !== null) { toast("先保存或取消正文编辑，再查看思想变化"); return; }
     mode = mode || "story";
     _reflectionMode = mode;
@@ -402,31 +402,56 @@ function openStoryView(entryId, fromRecord, mode) {
       return;
     }
 
-    var body = entryId ? {entryId: entryId} : {};
-    if (refresh) body.refresh = true;
-    var started = Date.now();
-    var preview;
-    var progress = document.createElement("span");
-    status.appendChild(progress);
-    request.timer = setInterval(function () {
-      var seconds = Math.floor((Date.now() - started) / 1000);
-      progress.textContent = " " + seconds + " 秒" + (seconds >= 8 ? " · 可以先离开，稍后回来查看" : "");
-    }, 1000);
     var streaming = typeof postEventStream === "function" && typeof TextDecoder === "function" &&
       typeof ReadableStream === "function" && typeof Response === "function" && "body" in Response.prototype;
-    function onPreview(data) {
-      if (reflectionRequest !== request || !data.records || preview) return;
-      status.innerHTML = '<span class="spin2"></span> 正在核对 ' + Number(data.examinedCount) + ' 篇日记的摘录…';
-      status.appendChild(progress);
-      preview = showPreview(data, entryId);
+    var controls = document.createElement("div");
+    controls.className = "story-controls";
+    controls.hidden = true;
+    status.before(controls);
+    var displayed = null;
+    var busy = false;
+
+    function actions(deep) {
+      controls.hidden = false;
+      controls.innerHTML = '<strong>' + (deep ? "深度结果" : "快速结果") + '</strong>' +
+        '<button class="btn ghost small story-refresh" type="button">重新分析</button>' +
+        '<button class="btn small story-switch" type="button">' +
+        (deep ? "查看快速版" : "深度重算") + '</button>';
+      controls.querySelector(".story-refresh").onclick = function () { loadStory(deep, true); };
+      controls.querySelector(".story-switch").onclick = function () { loadStory(!deep, false); };
     }
-    if (streaming) body.stream = true;
-    var task = streaming ? postEventStream("/api/reflections", body, signal, onPreview)
-      : api("POST", "/api/reflections", body, signal);
-    task
-      .then(function (data) {
+
+    async function loadStory(deep, force) {
+      if (busy || reflectionRequest !== request) return;
+      busy = true;
+      var body = {deep:deep};
+      if (entryId) body.entryId = entryId;
+      if (force) body.refresh = true;
+      var started = Date.now();
+      var preview;
+      var label = deep ? "正在深度分析" : "正在快速分析";
+      controls.querySelectorAll("button").forEach(function (b) { b.disabled = true; });
+      status.innerHTML = '<span class="spin2"></span> ' + label + '… ';
+      var progress = document.createElement("span");
+      status.appendChild(progress);
+      request.timer = setInterval(function () {
+        var seconds = Math.floor((Date.now() - started) / 1000);
+        progress.textContent = seconds + " 秒" + (seconds >= 8 ? " · 可以先离开，稍后回来查看" : "");
+      }, 1000);
+      function onPreview(data) {
+        if (reflectionRequest !== request || !data.records || preview) return;
+        status.innerHTML = '<span class="spin2"></span> ' + label + ' ' + Number(data.examinedCount) + ' 篇摘录… ';
+        status.appendChild(progress);
+        // 升级分析时保留当前版的时间轴和已展开的原文。
+        if (displayed === null) preview = showPreview(data, entryId);
+      }
+      try {
+        if (streaming) body.stream = true;
+        var data = await (streaming ? postEventStream("/api/reflections", body, signal, onPreview)
+          : api("POST", "/api/reflections", body, signal));
         if (reflectionRequest !== request) return;
-        if (preview) preview.remove();
+        if (!Array.isArray(data.threads)) throw new Error("回看格式异常");
+        panel.querySelectorAll(".story-thread").forEach(function (el) { el.remove(); });
         var coverage = data.examinedCount ? "已对照 " + data.examinedCount + " / " + data.totalCount + " 篇日记的摘录。" : "";
         if (!data.threads.length) {
           status.textContent = !data.examinedCount
@@ -436,21 +461,28 @@ function openStoryView(entryId, fromRecord, mode) {
           status.textContent = coverage + "点引文可看上下文。";
           data.threads.forEach(displayThread);
         }
-        if (data.examinedCount) {
-          var again = document.createElement("button");
-          again.type = "button";
-          again.className = "btn ghost small story-refresh";
-          again.textContent = "重新分析";
-          again.onclick = function () { openPanel(entryId, fromRecord, "story", true); };
-          status.appendChild(again);
-        }
-      })
-      .catch(function (err) {
+        displayed = deep;
+        if (data.examinedCount) actions(deep);
+        else controls.hidden = true;
+      } catch (err) {
         if (reflectionRequest !== request) return;
+        renderRetry(status, err.message || "暂时无法回看", function () { loadStory(deep, false); });
+        if (displayed === null && !deep) {
+          var fallback = document.createElement("button");
+          fallback.type = "button";
+          fallback.className = "btn ghost small";
+          fallback.textContent = "深度重算";
+          fallback.onclick = function () { loadStory(true, false); };
+          status.appendChild(fallback);
+        }
+      } finally {
+        clearInterval(request.timer);
         if (preview) preview.remove();
-        renderRetry(status, err.message || "暂时无法回看", function () { openPanel(entryId, fromRecord, "story"); });
-      })
-      .finally(function () { clearInterval(request.timer); });
+        controls.querySelectorAll("button").forEach(function (b) { b.disabled = false; });
+        busy = false;
+      }
+    }
+    loadStory(false, false);
   }
 
   function renderRetry(statusEl, msg, retryFn) {
