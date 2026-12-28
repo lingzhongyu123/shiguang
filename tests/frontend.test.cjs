@@ -680,7 +680,7 @@ test('streamAsk parses SSE preview and done events incrementally',async ()=>{
   let idx=0;
   const previews=[];
   const {context:c}=harness({
-    fetch:async ()=>({
+    fetch:async url=>url==='/api/ask/stream' ? ({
       ok:true,status:200,
       headers:{get:(k)=>k.toLowerCase()==='content-type'?'text/event-stream; charset=utf-8':''},
       body:{
@@ -692,11 +692,43 @@ test('streamAsk parses SSE preview and done events incrementally',async ()=>{
           cancel:()=>{}
         })
       }
-    })
+    }) : new Promise(()=>{})
   });
   const res=await c.streamAsk({question:'你好'},null,(txt)=>previews.push(txt));
   assert.deepEqual(previews,['先说第一句','先说第一句，再补第二句']);
   assert.equal(res.answer,'先说第一句，再补第二句');
+});
+
+test('reflection preview arrives before final evidence even across split UTF-8 bytes', async () => {
+  const events=[];
+  const bytes = new TextEncoder().encode('event: preview\ndata: {"records":[{"text":"心情"}]}\n\n: waiting\n\nevent: done\ndata: {"threads":[]}\n\n');
+  let pos=0;
+  const {context:c}=harness();
+  c.fetch=async()=>({
+    ok:true,status:200,headers:{get:()=>'text/event-stream'},
+    body:{getReader:()=>({read:async()=>{
+      if(pos>=bytes.length) return {done:true};
+      if(pos===bytes.length-5) assert.equal(events[0], '心情');
+      return {done:false,value:bytes.slice(pos,++pos)};
+    }})}
+  });
+  const result=await c.postEventStream('/api/reflections',{stream:true},null,p=>events.push(p.records[0].text));
+  assert.deepEqual(events,['心情']);
+  assert.equal(result.threads.length,0);
+});
+
+test('switching sessions stops a pending reflection without displaying private content', async()=>{
+  const {context:c}=harness();
+  let canceled=false;
+  c.fetch=async()=>({
+    ok:true,headers:{get:()=>'text/event-stream'},
+    body:{getReader:()=>({
+      read:async()=>{ c._sessionGeneration++; return {done:true}; },
+      cancel:()=>{canceled=true;}
+    })}
+  });
+  await assert.rejects(c.postEventStream('/api/reflections',{},null,()=>assert.fail()),/会话已更换/);
+  assert.ok(canceled);
 });
 
 test('batch import uses lastModified fallback, dedups, fills descending dates, submits queue cleanly, and renders import analyze actions',async ()=>{

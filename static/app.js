@@ -3524,13 +3524,22 @@ function updateAskStreamBubble(previewText) {
 }
 
 function streamAsk(reqBody, signal, onPreview) {
+  return postEventStream("/api/ask/stream", reqBody, signal, function (payload) {
+    if (onPreview && typeof payload.text === "string") onPreview(payload.text);
+  });
+}
+
+function postEventStream(path, reqBody, signal, onPreview) {
+  var generation = _sessionGeneration;
   var opt = {
     method: "POST",
+    cache: "no-store",
     headers: { "Content-Type": "application/json", "Accept": "text/event-stream, application/json" },
     body: JSON.stringify(reqBody)
   };
   if (signal) opt.signal = signal;
-  return fetch("/api/ask/stream", opt).then(function (r) {
+  return fetch(path, opt).then(function (r) {
+    if (generation !== _sessionGeneration) throw new Error("会话已更换");
     if (r.status === 401) { showLogin(); throw new Error("未登录"); }
     if (!r.ok) {
       return r.json().catch(function () { return {}; }).then(function (d) {
@@ -3560,18 +3569,22 @@ function streamAsk(reqBody, signal, onPreview) {
         if (!dataLines.length) return;
         try {
           var payload = JSON.parse(dataLines.join("\n"));
-          if (evName === "preview" && payload && typeof payload.text === "string" && onPreview) {
-            onPreview(payload.text);
+          if (evName === "preview" && payload && onPreview) {
+            onPreview(payload);
           } else if (evName === "done") {
             finalResult = payload;
           } else if (evName === "error") {
-            streamErr = new Error((payload && payload.detail) || "对话失败，请稍后重试");
+            streamErr = new Error((payload && payload.detail) || "生成失败，请稍后重试");
           }
         } catch (e) {}
       });
     }
     function pump() {
       return reader.read().then(function (chunk) {
+        if (generation !== _sessionGeneration) {
+          if (reader.cancel) Promise.resolve(reader.cancel()).catch(function () {});
+          throw new Error("会话已更换");
+        }
         if (chunk.done) {
           buf += decoder.decode();
           consumeBlocks(true);

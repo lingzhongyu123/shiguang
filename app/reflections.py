@@ -1,11 +1,16 @@
 """按需回看同一个问题在不同日期的记录。只读取日记正文。"""
+import hashlib
 import json
 import re
-from collections import Counter
+import threading
+import time
+from collections import Counter, OrderedDict
+from concurrent.futures import ThreadPoolExecutor, wait
 from dataclasses import dataclass
 
 import psycopg2.extras
 from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from . import auth, dates, db, llm, parser
@@ -19,6 +24,8 @@ MAX_THREADS = 3
 
 class ReflectionRequest(BaseModel):
     entryId: int | None = Field(default=None, strict=True, gt=0, le=2147483647)
+    stream: bool = False
+    refresh: bool = False
 
 
 @dataclass(frozen=True)
@@ -29,7 +36,7 @@ class Source:
     text: str
 
 
-def _sources(ids=None):
+def _sources(ids=None, *, anchor_id=None):
     # 正文纠错后 raw 仍保留旧口述。只采用修订稿，避免把已纠正的说法重新引入。
     sql = """SELECT id, date, raw, polished, derived_stale, content_version FROM entries
              WHERE COALESCE(mode, '') NOT IN ('/周总结', '/月总结', '/查看画像')"""
@@ -37,6 +44,10 @@ def _sources(ids=None):
     if ids is not None:
         sql += " AND id = ANY(%s)"
         params = (ids,)
+    elif anchor_id is not None:
+        # 「后来呢」不需要把起点以前的所有正文从数据库传回来。
+        sql += " AND (id = %s OR date > (SELECT date FROM entries WHERE id = %s))"
+        params = (anchor_id, anchor_id)
     with db.db() as conn:
         with conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cur:
             cur.execute(sql + " ORDER BY date, id", params)
@@ -184,13 +195,99 @@ def _reflect(entries, anchor):
     ids = {point["id"] for thread in threads for point in thread["points"]}
     if ids and _sources(sorted(ids)) != {eid: sources[eid] for eid in ids}:
         raise HTTPException(status_code=409, detail="引用的日记已更新，请重新回看")
-    return threads
+    # 区分模型确实没找到后续和引文校验全部失败，后者不复用。
+    return threads, bool(threads) or not result["threads"]
+
+
+# 单用户、单进程。只保留已核验的结果和摘要键，不持久化输入，不与浏览器缓存共享。
+_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="story")
+_lock = threading.Lock()
+_running = {}
+_completed = OrderedDict()
+
+
+def _story_key(entries, anchor):
+    key = hashlib.sha256()
+    key.update(json.dumps([anchor.id if anchor else None, llm.model_for(), SYSTEM_PROMPT]).encode())
+    for e in entries:
+        key.update(json.dumps([e.id, e.date, e.kind, e.text], ensure_ascii=False).encode())
+    return key.digest()
+
+
+def _generate(key, candidates, anchor):
+    try:
+        threads, reusable = _reflect(candidates, anchor)
+        if reusable:
+            with _lock:
+                _completed[key] = (time.monotonic() + (21600 if threads else 300), threads)
+                if len(_completed) > 32:
+                    _completed.popitem(last=False)
+        return threads
+    finally:
+        with _lock:
+            _running.pop(key, None)
+
+
+def _story_job(key, candidates, anchor, refresh):
+    # 锁只保护任务表，不在锁内等待模型或查询数据库。
+    with _lock:
+        if key in _running:
+            return "joined", _running[key]
+        cached = _completed.pop(key, None)
+        if cached and not refresh and cached[0] > time.monotonic():
+            _completed[key] = cached
+            return "hit", cached[1]
+        if len(_running) >= 4:
+            raise HTTPException(status_code=429, detail="还有几份回看正在生成，请稍后重试")
+        job = _pool.submit(_generate, key, candidates, anchor)
+        _running[key] = job
+        return "miss", job
+
+
+def _preview(candidates, anchor):
+    # 首屏只展示逐字摘录。未核实的后续不提前认作同一问题。
+    dated = {}
+    for e in candidates:
+        dated.setdefault(e.date, e)
+    if anchor:
+        def phrases(entry):
+            words = set()
+            for text in _excerpts(entry.text, 2400 if entry == anchor else 900):
+                words.update(re.findall(r"(?=([\u4e00-\u9fff]{4}))", text))
+                words.update(re.findall(r"[a-z]{5,}", text.lower()))
+            return words
+        terms = phrases(anchor)
+        matches = [(len(terms & phrases(e)), e) for e in candidates[1:]]
+        chosen = {anchor.date: anchor}
+        for score, e in sorted(matches, key=lambda pair: pair[0], reverse=True):
+            if not score or len(chosen) == 3:
+                break
+            chosen.setdefault(e.date, e)
+        records = sorted(chosen.values(), key=lambda e: e.date)
+    else:
+        records = _sample(list(dated.values()), 3)
+    return [{"id": e.id, "date": e.date, "kind": e.kind, "text": e.text[:120],
+             "truncated": len(e.text) > 120} for e in records]
+
+
+def _story_stream(job, preview, counts):
+    def event(name, data):
+        return f"event: {name}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+    yield event("preview", {**counts, "records": preview})
+    while not wait([job], timeout=12).done:
+        yield ": waiting\n\n"
+    try:
+        yield event("done", {**counts, "threads": job.result()})
+    except HTTPException as exc:
+        yield event("error", {"detail": exc.detail})
+    except Exception:
+        yield event("error", {"detail": "本次回看暂时没有完成，请重试"})
 
 
 @router.post("/api/reflections")
 def reflections(response: Response, body: ReflectionRequest = ReflectionRequest()):
     response.headers["Cache-Control"] = "private, no-store"
-    sources = _sources()
+    sources = _sources(anchor_id=body.entryId)
     anchor = sources.get(body.entryId)
     if body.entryId is not None and anchor is None:
         raise HTTPException(status_code=404, detail="找不到可回看的日记")
@@ -200,11 +297,19 @@ def reflections(response: Response, body: ReflectionRequest = ReflectionRequest(
     if len({entry.date for entry in entries}) < 2:
         return {"threads": [], "examinedCount": 0, "totalCount": len(entries)}
     candidates = _candidates(entries, anchor)
-    return {
-        "threads": _reflect(candidates, anchor),
-        "examinedCount": len(candidates),
-        "totalCount": len(entries),
-    }
+    counts = {"examinedCount": len(candidates), "totalCount": len(entries)}
+    state, result = _story_job(_story_key(entries, anchor), candidates, anchor, body.refresh)
+    response.headers["X-Reflection-Cache"] = state
+    if state == "hit":
+        return {**counts, "threads": result}
+    if not body.stream:
+        return {**counts, "threads": result.result()}
+    return StreamingResponse(
+        _story_stream(result, _preview(candidates, anchor), counts),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "private, no-store, no-transform",
+                 "X-Reflection-Cache": state, "X-Accel-Buffering": "no"},
+    )
 
 
 ADVICE_AUDIT_PROMPT = """你在帮日记作者回看过去 AI 给过的建议，并在**后续日期的真实日记**中核验实际结果。

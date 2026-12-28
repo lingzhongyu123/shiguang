@@ -1,5 +1,6 @@
 """回看接口使用本地 SQLite 和模拟模型，不访问数据库服务或外部 API。"""
 import json
+import threading
 import unittest
 from contextlib import contextmanager
 from unittest.mock import patch
@@ -16,6 +17,7 @@ else:
 
 class ReflectionTests(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch.object(reflections, "_completed", reflections.OrderedDict()))
         self.conn = _make_sqlite_db()
         self.addCleanup(self.conn.close)
 
@@ -151,6 +153,74 @@ class ReflectionTests(unittest.TestCase):
         self.assertEqual(result["threads"][0]["points"][1]["quote"], "先试一周")
         self.assertNotIn("省略的部分", self.model.call_args.args[0])
         self.model.assert_called_once()
+
+    def test_reuse_separates_anchor_and_overview_and_respects_changes(self):
+        a = self.add("2026-02-01", "要不要换方向")
+        b = self.add("2026-02-05", "先试一周")
+        thread = self.thread((a, "要不要换方向"), (b, "先试一周"))
+        first = self.request(thread, entryId=a)
+        self.assertEqual(first.headers["X-Reflection-Cache"], "miss")
+        cached = self.request(entryId=a, stream=True)
+        self.assertEqual(cached.headers["X-Reflection-Cache"], "hit")
+        self.assertEqual(first.json(), cached.json())
+        self.model.assert_called_once()
+        self.assertEqual(self.request(thread).headers["X-Reflection-Cache"], "miss")
+        self.assertEqual(self.request(thread, entryId=a, refresh=True).headers["X-Reflection-Cache"], "miss")
+        self.add("2026-01-01", "起点之前的记录")
+        self.assertEqual(self.request(entryId=a).headers["X-Reflection-Cache"], "hit")
+        self.add("2026-02-08", "试过了")
+        self.assertEqual(self.request(thread, entryId=a).headers["X-Reflection-Cache"], "miss")
+        self.conn.execute("UPDATE entries SET content_version=2, polished='更正' WHERE id=?", (b,))
+        self.assertFalse(self.request(thread, entryId=a).json()["threads"])
+        self.assertEqual(self.request(self.thread((a, "要不要换方向"), (b, "更正")),
+                                      entryId=a).headers["X-Reflection-Cache"], "miss")
+        self.conn.execute("DELETE FROM entries WHERE id=?", (b,))
+        self.assertFalse(self.request(entryId=a).json()["threads"])
+        self.conn.execute("DELETE FROM entries WHERE id=?", (a,))
+        self.assertEqual(self.request(entryId=a).status_code, 404)
+
+    def test_stream_and_reopen_share_running_analysis(self):
+        a = self.add("2026-02-01", "旧说法", "准备参加运动会", edited=True)
+        self.add("2026-02-01", "同日不算后续")
+        b = self.add("2026-02-05", "参加运动会后很高兴")
+        self.add("2026-02-06", "另一件无关的事")
+        ready, release = threading.Event(), threading.Event()
+        def generate(*args, **kwargs):
+            ready.set()
+            release.wait(5)
+            return json.dumps({"threads": [self.thread((a, "准备参加运动会"), (b, "参加运动会后很高兴"))]})
+        self.model.side_effect = generate
+        body = reflections.ReflectionRequest(entryId=a, stream=True)
+        try:
+            first = reflections.reflections(reflections.Response(), body)
+            self.assertTrue(ready.wait(2))
+            self.assertEqual(first.headers["X-Reflection-Cache"], "miss")
+            second = reflections.reflections(reflections.Response(), body)
+            self.assertEqual(second.headers["X-Reflection-Cache"], "joined")
+            self.assertEqual(self.model.call_count, 1)
+        finally:
+            release.set()
+            for job in list(reflections._running.values()):
+                job.result(timeout=3)
+        response = self.request(entryId=a, refresh=True, stream=True)
+        self.assertIn("no-store", response.headers["cache-control"])
+        preview, done = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
+        self.assertEqual([r["id"] for r in preview["records"]], [a, b])
+        self.assertNotIn("旧说法", response.text)
+        self.assertNotIn("insight", preview)
+        self.assertEqual(done["threads"][0]["points"][0]["kind"], "edited")
+        self.assertEqual(self.request(entryId=a).json(), done)
+
+    def test_stream_error_is_private_and_retryable(self):
+        self.add("2026-02-01", "第一天")
+        self.add("2026-02-02", "第二天")
+        self.model.side_effect = llm.LLMError("上游私密错误")
+        result = self.request(stream=True)
+        self.assertIn("event: error", result.text)
+        self.assertNotIn("上游私密错误", result.text)
+        self.model.side_effect = None
+        self.assertEqual(self.request().headers["X-Reflection-Cache"], "miss")
+        self.assertEqual(self.request().headers["X-Reflection-Cache"], "hit")
 
     def test_model_error_and_invalid_json(self):
         self.add("2026-02-01", "第一篇")

@@ -5,6 +5,7 @@ var reflectionRequest = null;
 var _reflectionMode = "story"; // "story" | "advice" | "correction"
 
 function showJournalView() {
+  if (reflectionRequest) clearInterval(reflectionRequest.timer);
   if (reflectionRequest && reflectionRequest.controller) reflectionRequest.controller.abort();
   reflectionRequest = null;
   if (typeof _logDisplayMode !== "undefined") _logDisplayMode = "timeline";
@@ -193,7 +194,26 @@ function openStoryView(entryId, fromRecord, mode) {
     });
   }
 
-  function openPanel(entryId, fromRecord, mode) {
+  function showPreview(data, entryId) {
+    var box = document.createElement("section");
+    box.className = "story-preview";
+    var heading = document.createElement("h3");
+    heading.textContent = entryId ? "回到那一天" : "先翻翻不同日期的记录";
+    box.appendChild(heading);
+    data.records.forEach(function (record) {
+      var row = document.createElement("button");
+      row.type = "button";
+      var label = entryId && record.id !== entryId ? " · 用词相近，待核对" : "";
+      row.innerHTML = '<span>' + esc(record.date) + ' · ' + esc(labels[record.kind]) + label +
+        '</span><span>' + esc(record.text) + (record.truncated ? "…" : "") + '</span>';
+      row.onclick = function () { openEntryById(record.id); };
+      box.appendChild(row);
+    });
+    panel.appendChild(box);
+    return box;
+  }
+
+  function openPanel(entryId, fromRecord, mode, refresh) {
     if (_editingEntry !== null) { toast("先保存或取消正文编辑，再查看思想变化"); return; }
     mode = mode || "story";
     _reflectionMode = mode;
@@ -383,23 +403,54 @@ function openStoryView(entryId, fromRecord, mode) {
     }
 
     var body = entryId ? {entryId: entryId} : {};
-    api("POST", "/api/reflections", body, signal)
+    if (refresh) body.refresh = true;
+    var started = Date.now();
+    var preview;
+    var progress = document.createElement("span");
+    status.appendChild(progress);
+    request.timer = setInterval(function () {
+      var seconds = Math.floor((Date.now() - started) / 1000);
+      progress.textContent = " " + seconds + " 秒" + (seconds >= 8 ? " · 可以先离开，稍后回来查看" : "");
+    }, 1000);
+    var streaming = typeof postEventStream === "function" && typeof TextDecoder === "function" &&
+      typeof ReadableStream === "function" && typeof Response === "function" && "body" in Response.prototype;
+    function onPreview(data) {
+      if (reflectionRequest !== request || !data.records || preview) return;
+      status.innerHTML = '<span class="spin2"></span> 正在核对 ' + Number(data.examinedCount) + ' 篇日记的摘录…';
+      status.appendChild(progress);
+      preview = showPreview(data, entryId);
+    }
+    if (streaming) body.stream = true;
+    var task = streaming ? postEventStream("/api/reflections", body, signal, onPreview)
+      : api("POST", "/api/reflections", body, signal);
+    task
       .then(function (data) {
         if (reflectionRequest !== request) return;
-        var coverage = data.examinedCount ? "本次对照了 " + data.examinedCount + " / " + data.totalCount + " 篇日记的摘录。" : "";
+        if (preview) preview.remove();
+        var coverage = data.examinedCount ? "已对照 " + data.examinedCount + " / " + data.totalCount + " 篇日记的摘录。" : "";
         if (!data.threads.length) {
           status.textContent = !data.examinedCount
             ? (entryId ? "这篇之后还没有其他日期的日记。" : "有两个不同日期的记录后，就可以回看了。")
             : coverage + (entryId ? "这次没找到足够明确的后文。" : "这次没有找到足够的前后记录。");
-          return;
+        } else {
+          status.textContent = coverage + "点引文可看上下文。";
+          data.threads.forEach(displayThread);
         }
-        status.textContent = coverage + "点引文可看上下文。";
-        data.threads.forEach(displayThread);
+        if (data.examinedCount) {
+          var again = document.createElement("button");
+          again.type = "button";
+          again.className = "btn ghost small story-refresh";
+          again.textContent = "重新分析";
+          again.onclick = function () { openPanel(entryId, fromRecord, "story", true); };
+          status.appendChild(again);
+        }
       })
       .catch(function (err) {
         if (reflectionRequest !== request) return;
+        if (preview) preview.remove();
         renderRetry(status, err.message || "暂时无法回看", function () { openPanel(entryId, fromRecord, "story"); });
-      });
+      })
+      .finally(function () { clearInterval(request.timer); });
   }
 
   function renderRetry(statusEl, msg, retryFn) {
