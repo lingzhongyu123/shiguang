@@ -18,7 +18,7 @@ function renderQuoteChips(refs, emptyText) {
 function bindOpenEidButtons(root) {
   if (!root) return;
   root.querySelectorAll("[data-open-eid]").forEach(function (b) {
-    b.onclick = function () { openEntryById(+b.dataset.openEid); };
+    b.onclick = function () { viewJournalSource(+b.dataset.openEid); };
   });
 }
 

@@ -192,8 +192,10 @@ function flashWriterSuccess() {
   submitBtn.innerHTML = '<svg class="check-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 13l4 4L19 7"/></svg>';
   setTimeout(function () {
     submitBtn.classList.remove("is-success");
-    submitBtn.disabled = false;
-    submitBtn.textContent = "完成";
+    // 上篇还在整理时允许接着写，不显示一个点了没反应的「完成」。
+    var waiting = !!$("btnProcess").disabled;
+    submitBtn.disabled = waiting;
+    submitBtn.textContent = waiting ? "上篇整理中" : "完成";
   }, 550);
 }
 

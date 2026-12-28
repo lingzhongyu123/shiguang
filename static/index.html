@@ -22,7 +22,7 @@
 <link rel="stylesheet" href="/offline.css?v=1">
 <link rel="stylesheet" href="/appearance.css?v=1">
 <link rel="stylesheet" href="/folio.css?v=1">
-<link rel="stylesheet" href="/pocket.css?v=1">
+<link rel="stylesheet" href="/pocket.css?v=2">
 </head>
 <body data-pane="record">
 <div id="sceneryStage" aria-hidden="true">
@@ -230,6 +230,10 @@
 
 <!-- 日志 -->
 <section id="pane-log" class="pane" hidden>
+  <button id="archiveNotice" type="button" hidden>
+    <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M5 3h14v18l-7-4-7 4zM9 10l2 2 4-5"/></svg>
+    <span>日记已整理好</span><strong>查看日记</strong>
+  </button>
   <div id="journalViews" role="group" aria-label="日志视图">
     <button type="button" id="btnJournalView" aria-pressed="true">时间轴</button>
     <button type="button" id="btnFilmView" aria-pressed="false">胶片</button>
@@ -367,7 +371,12 @@
           <button type="button" class="btn ghost small" id="btnAskFollowupCancel">取消追问</button>
         </div>
         <div class="review-notice" id="askError" hidden></div>
-        <div class="chat-dock-status" id="askStatus"></div>
+        <div class="chat-updates">
+          <div class="chat-dock-status" id="askStatus"></div>
+          <button type="button" id="chatLatest" hidden aria-controls="chatMessages">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v15m-6-6 6 6 6-6"/></svg>回到最新
+          </button>
+        </div>
         <div class="chat-input-row">
           <textarea id="askQuestion" rows="1" aria-label="给拾光的消息" placeholder="和拾光聊聊…"></textarea>
           <div class="chat-send-col">
@@ -437,7 +446,23 @@
   <button data-pane="mem">记忆</button>
   <button data-pane="profile">画像</button>
 </nav>
-<div class="toast" id="toast"></div>
+<div class="toast" id="toast" role="status"></div>
+<dialog id="sourceSheet" class="sg-dialog" aria-label="阅读来源日记">
+  <div class="sheet-handle" aria-hidden="true"></div>
+  <div class="source-bar">
+    <button id="sourceReturn" type="button" autofocus><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg><span>返回</span></button>
+    <button type="button" id="sourceTimeline">在时间轴打开</button>
+  </div>
+  <div id="sourceContent" tabindex="0"></div>
+</dialog>
+<dialog id="storyDirectory" class="sg-dialog" aria-labelledby="directoryTitle">
+  <div class="sheet-handle" aria-hidden="true"></div>
+  <div class="row sheet-title">
+    <h2 id="directoryTitle">思想演变</h2>
+    <button type="button" class="btn ghost small" id="closeDirectory">收起</button>
+  </div>
+  <div id="directoryLinks"></div>
+</dialog>
 <div class="sentence-sheet" id="sentenceActionSheet" role="dialog" aria-label="句子操作" hidden>
   <div class="sent-sheet-head">
     <div class="sent-sheet-quote" id="sentSheetQuote"></div>
@@ -609,19 +634,19 @@
 </dialog>
 <input type="file" id="fileImport" accept=".json" hidden>
 
-<script src="/app.js?v=59"></script>
+<script src="/app.js?v=60"></script>
 <script src="/offline.js?v=2"></script>
 <script src="/appearance.js?v=1"></script>
 <script src="/scenery.js?v=3"></script>
-<script src="/writer.js?v=1"></script>
+<script src="/writer.js?v=2"></script>
 <script src="/motion.js?v=1"></script>
 <script src="/jots.js?v=2"></script>
 <script src="/explore.js?v=3"></script>
-<script src="/growth.js?v=2"></script>
+<script src="/growth.js?v=3"></script>
 <script src="/reader.js?v=4"></script>
-<script src="/reflections.js?v=7"></script>
+<script src="/reflections.js?v=8"></script>
 <script src="/native.js?v=1"></script>
 <script src="/shell.js?v=5"></script>
-<script src="/pocket.js?v=1"></script>
+<script src="/pocket.js?v=2"></script>
 </body>
 </html>

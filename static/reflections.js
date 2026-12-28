@@ -8,6 +8,7 @@ function showJournalView() {
   if (reflectionRequest) clearInterval(reflectionRequest.timer);
   if (reflectionRequest && reflectionRequest.controller) reflectionRequest.controller.abort();
   reflectionRequest = null;
+  if ($("storyDirectory") && $("storyDirectory").open) $("storyDirectory").close();
   if (typeof _logDisplayMode !== "undefined") _logDisplayMode = "timeline";
   $("pane-log").classList.remove("story-mode");
   $("storyPanel").hidden = true;
@@ -17,6 +18,8 @@ function showJournalView() {
   if ($("btnFilmView")) $("btnFilmView").setAttribute("aria-pressed", "false");
   $("btnJournalView").setAttribute("aria-pressed", "true");
   $("btnTopicView").setAttribute("aria-pressed", "false");
+  alignVisibleTimeline();
+  if (_archiveRefresh) setTimeout(refreshArchiveWhenIdle, 0);
 }
 
 function openStoryView(entryId, fromRecord, mode) {
@@ -29,8 +32,7 @@ function openStoryView(entryId, fromRecord, mode) {
   var panel = $("storyPanel");
   var labels = {raw: "原始记录", edited: "修订正文", polished: "整理稿摘录"};
 
-  function renderSubtabs(activeMode) {
-    var tabs = [
+  var tabs = [
       ["story", "想法来路"],
       ["chapters", "人生章节"],
       ["past-self", "过去怎么想"],
@@ -41,14 +43,50 @@ function openStoryView(entryId, fromRecord, mode) {
       ["advice", "建议验证"],
       ["correction", "理解修正"],
       ["milestones", "微小改变"]
-    ];
-    return '<div class="reflect-subtabs is-scroll" role="tablist" aria-label="成长洞察维度">' +
+  ];
+  var directory = $("storyDirectory");
+  function renderSubtabs(activeMode) {
+    var menu = directory && directory.showModal
+      ? '<button id="openDirectory" type="button" aria-label="全部专题" aria-haspopup="dialog" aria-controls="storyDirectory">' +
+        '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="2" aria-hidden="true"><path d="M3 5h.1M3 12h.1M3 19h.1M8 5h13M8 12h13M8 19h13"/></svg>全部</button>' : "";
+    return '<div class="topic-picker"><div class="reflect-subtabs is-scroll" role="group" aria-label="成长洞察维度">' +
       tabs.map(function (t) {
         return '<button type="button" data-ref-mode="' + t[0] + '" aria-pressed="' + (activeMode === t[0]) + '">' + t[1] + '</button>';
+      }).join("") + '</div>' + menu + '</div>';
+  }
+
+  function openDirectory() {
+    var sections = [
+      ["回看经历", ["story", "chapters", "past-self", "milestones"]],
+      ["理解自己", ["mind-map", "value-shifts", "loops", "correction"]],
+      ["验证想法", ["predictions", "advice"]]
+    ];
+    var links = $("directoryLinks");
+    links.innerHTML = sections.map(function (section) {
+      return '<h3>' + section[0] + '</h3><div>' + section[1].map(function (key) {
+        var label = tabs.find(function (t) { return t[0] === key; })[1];
+        return '<button type="button" data-topic="' + key + '" aria-pressed="' + (key === _reflectionMode) + '">' +
+          label + '</button>';
       }).join("") + '</div>';
+    }).join("");
+    links.querySelectorAll("button").forEach(function (btn) {
+      btn.onclick = function () {
+        directory.close();
+        if (btn.dataset.topic !== _reflectionMode) openPanel(null, false, btn.dataset.topic);
+      };
+    });
+    $("closeDirectory").onclick = function () { directory.close(); };
+    directory.showModal();
+    directory.scrollTop = 0;
   }
 
   function bindSubtabs() {
+    if ($("openDirectory")) $("openDirectory").onclick = openDirectory;
+    var current = panel.querySelector('[data-ref-mode][aria-pressed="true"]');
+    if (current) {
+      var rail = current.parentElement;
+      rail.scrollLeft = current.offsetLeft - (rail.clientWidth - current.offsetWidth) / 2;
+    }
     panel.querySelectorAll("[data-ref-mode]").forEach(function (btn) {
       btn.onclick = function () {
         var m = btn.dataset.refMode;
@@ -108,7 +146,7 @@ function openStoryView(entryId, fromRecord, mode) {
           detail.innerHTML = '<div class="row"><b>' + esc(point.date) + '</b>' +
             '<button class="btn ghost small" type="button">打开完整日志</button></div>' +
             '<p>' + esc(before) + '<mark>' + esc(point.quote) + '</mark>' + esc(after) + '</p>';
-          detail.querySelector("button").onclick = function () { openEntryById(point.id); };
+          detail.querySelector("button").onclick = function () { viewJournalSource(point.id, point); };
         }).catch(function (err) {
           if (selected === button) detail.textContent = err.message;
         });
@@ -127,6 +165,7 @@ function openStoryView(entryId, fromRecord, mode) {
       nav[1].disabled = track.scrollLeft + track.clientWidth >= track.scrollWidth - 1;
     }
     track.addEventListener("scroll", updateNav, {passive: true});
+    track.syncStoryNav = updateNav;
     panel.appendChild(group);
     updateNav();
   }
@@ -159,7 +198,7 @@ function openStoryView(entryId, fromRecord, mode) {
           '<tr><th>重新判断</th><td><b>' + esc(it.reassessment) + '</b></td></tr>' +
         '</tbody></table>';
       card.querySelectorAll("[data-open-eid]").forEach(function (b) {
-        b.onclick = function () { openEntryById(+b.dataset.openEid); };
+        b.onclick = function () { viewJournalSource(+b.dataset.openEid); };
       });
       panel.appendChild(card);
     });
@@ -186,7 +225,7 @@ function openStoryView(entryId, fromRecord, mode) {
         quoteList(rev.supporting, "曾支持旧判断的记录") +
         quoteList(rev.challenging, "促成这次修正的新记录");
       card.querySelectorAll("[data-open-eid]").forEach(function (b) {
-        b.onclick = function () { openEntryById(+b.dataset.openEid); };
+        b.onclick = function () { viewJournalSource(+b.dataset.openEid); };
       });
       var gp = card.querySelector("[data-goto-profile]");
       if (gp) gp.onclick = function () { switchPane("profile"); };
@@ -206,7 +245,7 @@ function openStoryView(entryId, fromRecord, mode) {
       var label = entryId && record.id !== entryId ? " · 用词相近，待核对" : "";
       row.innerHTML = '<span>' + esc(record.date) + ' · ' + esc(labels[record.kind]) + label +
         '</span><span>' + esc(record.text) + (record.truncated ? "…" : "") + '</span>';
-      row.onclick = function () { openEntryById(record.id); };
+      row.onclick = function () { viewJournalSource(record.id, record); };
       box.appendChild(row);
     });
     panel.appendChild(box);
@@ -217,12 +256,17 @@ function openStoryView(entryId, fromRecord, mode) {
     if (_editingEntry !== null) { toast("先保存或取消正文编辑，再查看思想变化"); return; }
     mode = mode || "story";
     _reflectionMode = mode;
+    var fromReader = entryId && _readingMode && _selectedEntryId === entryId;
+    if (fromReader) saveReaderScrollPos(entryId);
     if (fromRecord || document.body.dataset.pane !== "log") switchPane("log");
     if (typeof setLogPanel === "function") setLogPanel(null);
     setReadingMode(false);
     showJournalView();
     var request = {entryId: entryId, mode: mode, controller: typeof AbortController === "function" ? new AbortController() : null};
     reflectionRequest = request;
+    request.syncNav = function () {
+      panel.querySelectorAll(".story-track").forEach(function (track) { track.syncStoryNav(); });
+    };
     $("pane-log").classList.add("story-mode");
     $("btnJournalView").setAttribute("aria-pressed", "false");
     $("btnTopicView").setAttribute("aria-pressed", "true");
@@ -274,8 +318,12 @@ function openStoryView(entryId, fromRecord, mode) {
     bindSubtabs();
     $("btnStoryBack").onclick = function () {
       showJournalView();
-      if (fromRecord) switchPane("record");
-      var target = fromRecord ? $("revisitCard") : entryId ? $("tlReader") : $("journalViews");
+      if (fromReader && entryForReader(entryId)) {
+        openReaderWithFlip(entryId, null);
+        return;
+      }
+      if (fromRecord) { switchPane("record"); return; }
+      var target = entryId ? $("tlReader") : $("journalViews");
       if (target) target.scrollIntoView({block:"start"});
     };
     window.scrollTo(0, 0);

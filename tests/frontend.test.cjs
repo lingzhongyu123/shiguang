@@ -341,12 +341,16 @@ test('ask result renders followup/clear buttons and persists/restores via sessio
     moodSources:[],
     coverage:{start:'2026-11-05',end:'2026-12-04',examinedCount:1,totalInRange:1,usedProfile:true,mode:'full'}
   };
-  c.saveLastAsk({question:'我最近卡住了怎么办？',range:'30d',start:'',end:'',result:sampleRes});
+  c.saveLastAsk({question:'我最近卡住了怎么办？',range:'30d',start:'',end:'',result:sampleRes,
+    turns:[{question:'我最近卡住了怎么办？',result:sampleRes}]});
   assert.ok(sdata.has('sg_ask_last'));
   e('askQuestion').value='';
   e('askResult').innerHTML='';
   c.restoreLastAsk();
-  assert.equal(e('askQuestion').value,'我最近卡住了怎么办？');
+  assert.equal(e('askQuestion').value,'');
+  assert.match(e('askResult').innerHTML,/我最近卡住了怎么办？/);
+  e('askQuestion').value='还没写完的下一条';
+  c.restoreLastAsk();
   assert.match(e('askResult').innerHTML,/id="btnAskFollowup"/);
   assert.match(e('askResult').innerHTML,/id="btnAskClear"/);
   assert.equal(e('askCard').open,true);
@@ -355,7 +359,7 @@ test('ask result renders followup/clear buttons and persists/restores via sessio
   e('btnAskFollowup').onclick();
   assert.equal(e('askFollowupBar').hidden,false);
   assert.match(e('askFollowupLabel').textContent,/我最近卡住了怎么办/);
-  assert.equal(e('askQuestion').value,'');
+  assert.equal(e('askQuestion').value,'还没写完的下一条');
 
   // Clicking clear removes sessionStorage entry and hides result
   e('btnAskClear').onclick();
@@ -578,6 +582,7 @@ test('multi-turn memory chat sends history, renders chat thread safely, and rese
   const sent=[];
   const {context:c,element:e}=harness({
     fetch:async (url,opts)=>{
+      if (url.startsWith('/api/bootstrap')) return new Promise(()=>{});
       sent.push({url,body:JSON.parse(opts.body)});
       return {
         ok:true,status:200,
@@ -830,6 +835,69 @@ test('batch import sorts by date extracted from filename or content, breaks ties
   assert.ok(nameHtml.indexOf('a_2026-12-24.txt') < nameHtml.indexOf('b_morning.txt'));
   assert.ok(nameHtml.indexOf('b_morning.txt') < nameHtml.indexOf('m_night.txt'));
   assert.ok(nameHtml.indexOf('m_night.txt') < nameHtml.indexOf('z_old.txt'));
+});
+
+test('a cancelled chat request preserves a newly typed question and lets the user recover both',async()=>{
+  const {context:c,element:e}=harness();
+  let fail, recover;
+  c.streamAsk=()=>new Promise((_,reject)=>{fail=reject;});
+  e('askError').appendChild=el=>{recover=el;};
+  e('askQuestion').value='看看上周的日记';
+  e('btnAsk').onclick();
+  e('askQuestion').value='还有今天';
+  fail({name:'AbortError'});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(e('askQuestion').value,'还有今天');
+  assert.equal(e('btnAsk').disabled,false);
+  recover.onclick();
+  assert.equal(e('askQuestion').value,'看看上周的日记\n\n还有今天');
+});
+
+test('a late answer cannot replace another conversation or stop its progress',async()=>{
+  const {context:c,element:e}=harness();
+  const requests=[];
+  c.streamAsk=()=>new Promise(resolve=>{requests.push(resolve);});
+  e('askQuestion').value='第一段';
+  e('btnAsk').onclick();
+  c.startNewChat();
+  e('askQuestion').value='新话题';
+  e('btnAsk').onclick();
+  requests[0]({answered:true,answer:'旧回答',threadId:1});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.doesNotMatch(e('askResult').innerHTML,/旧回答/);
+  assert.equal(e('btnAsk').disabled,true);
+  assert.equal(c._activeThreadId,null);
+  requests[1]({answered:true,answer:'新回答',threadId:2});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(c._activeThreadId,2);
+  assert.equal(e('btnAsk').disabled,false);
+  assert.match(e('askResult').innerHTML,/新回答/);
+});
+
+test('finishing a journal in the background leaves the next draft and reading position in place',async()=>{
+  const {context:c,element:e}=harness();
+  let tick;
+  c.document.body.dataset={pane:'record'};
+  c.document.querySelector=()=>null;
+  c.setInterval=f=>{tick=f;return 1;};
+  c.api=async(method,path)=>path==='/api/jobs/abc'?{status:'done',entryId:3}:[];
+  c._tlVisibleEntries=[{id:8}];
+  c._selectedEntryId=8;
+  e('inRaw').value='下一篇内容';
+  c.switchPane=()=>assert.fail('must not switch panes');
+  c._pendingNew={follow:true,selected:8};
+  e('btnProcess').disabled=true;
+  c.pollJob('abc',e('btnProcess'));
+  const running=c._poller;
+  c.pollJob('abc',null);
+  assert.ok(c._poller === running);
+  tick();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(e('inRaw').value,'下一篇内容');
+  assert.equal(c._selectedEntryId,8);
+  assert.equal(e('archiveNotice').dataset.entry,'3');
+  assert.equal(e('btnProcess').disabled,false);
+  assert.equal(c._poller,null);
 });
 
 test('dedicated chat pane is separated from log pane, switches via nav tab, and toggles welcome state',()=>{

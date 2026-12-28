@@ -86,9 +86,111 @@
     $("cancelMode").onclick = function () { sheet.close(); };
   }
 
+  // 查证引文时不销毁分析页，也不改时间轴筛选、对话位置或未保存的文字。
+  var source = $("sourceSheet");
+  var content = $("sourceContent");
+  var sourceRequest;
+  function clearSource() {
+    if (sourceRequest && sourceRequest.ctrl) sourceRequest.ctrl.abort();
+    sourceRequest = null;
+    content.textContent = "";
+    $("sourceTimeline").onclick = null;
+  }
+  function renderSource(entry, point) {
+    var parts = splitJournalTitle(entry.polished);
+    var journal = journalCopyText(entry);
+    var raw = entry.raw || "";
+    var original = point && point.kind === "raw";
+    var quote = point && point.quote;
+    var verified = quote && entry.date === point.date &&
+      !(original && (entry.derivedStale || entry.contentVersion > 1)) &&
+      (original ? raw : entry.polished || "").indexOf(quote) !== -1;
+    content.innerHTML = '<div class="source-meta"><time></time><div role="group" aria-label="阅读版本">' +
+      '<button type="button">正文</button><button type="button">原始口述</button></div></div>' +
+      '<h2></h2><p class="source-warning" hidden></p><div class="source-prose"></div>';
+    content.querySelector("time").textContent = entry.date;
+    var title = content.querySelector("h2");
+    title.textContent = parts.title;
+    title.hidden = !parts.title;
+    if (quote && !verified) {
+      var notice = content.querySelector(".source-warning");
+      notice.hidden = false;
+      notice.textContent = "引文与当前日记不一致，请返回重新分析。";
+    }
+    var prose = content.querySelector(".source-prose");
+    var buttons = content.querySelectorAll("button");
+    buttons[0].textContent = entry.derivedStale || entry.contentVersion > 1 ? "修订正文" : "整理正文";
+    buttons[0].hidden = !journal;
+    buttons[1].hidden = !raw;
+    function read(showRaw) {
+      buttons[0].setAttribute("aria-pressed", String(!showRaw));
+      buttons[1].setAttribute("aria-pressed", String(showRaw));
+      var text = showRaw ? raw : journal;
+      var locate = verified && showRaw === original;
+      // 引文可能包含原来的标题、换行或标记，不能用清理后的近似文字作定位。
+      if (locate && !showRaw && bodyForCopy(parts.body).indexOf(quote) < 0) text = entry.polished;
+      var at = locate ? text.indexOf(quote) : -1;
+      prose.textContent = at < 0 ? (text || "这篇日记没有正文。") : text.slice(0, at);
+      content.scrollTop = 0;
+      if (at < 0) return;
+      var mark = document.createElement("mark");
+      mark.textContent = quote;
+      prose.append(mark, text.slice(at + quote.length));
+      var top = mark.getBoundingClientRect().top - content.getBoundingClientRect().top;
+      if (top > content.clientHeight * .55) content.scrollTop = top - Math.max(96, content.clientHeight * .27);
+    }
+    buttons[0].onclick = function () { read(false); };
+    buttons[1].onclick = function () { read(true); };
+    read(!!raw && (!journal || !!original));
+  }
+  if (source && typeof source.showModal === "function") {
+    $("sourceReturn").onclick = function () { source.close(); };
+    source.addEventListener("close", function () { if (!source.open) clearSource(); });
+    window.previewJournalSource = function (id, point) {
+      clearSource();
+      var request = sourceRequest = { ctrl: typeof AbortController === "function" ? new AbortController() : null };
+      var from = { chat:"对话", mem:"记忆", profile:"画像", record:"记录", log:"日志" }[document.body.dataset.pane];
+      if (document.body.dataset.pane === "log" && reflectionRequest) from = reflectionRequest.entryId ? "后来呢" : "思想演变";
+      else if (_readingMode) from = "阅读";
+      else if (!$("searchCard").hidden) from = "搜索";
+      $("sourceReturn").querySelector("span").textContent = "返回" + (from || "");
+      $("sourceTimeline").disabled = true;
+      content.innerHTML = '<p role="status"><span class="spin2"></span> 正在打开日记…</p>';
+      if (!source.open) source.showModal();
+      function current() { return source.open && sourceRequest === request; }
+      return api("GET", "/api/entries/" + encodeURIComponent(id), undefined, request.ctrl && request.ctrl.signal)
+        .then(function (entry) {
+          if (!current()) return;
+          renderSource(entry, point);
+          $("sourceTimeline").disabled = false;
+          $("sourceTimeline").onclick = function () {
+            if (_editingEntry !== null) { source.close(); toast("请先保存或取消正在编辑的正文"); return; }
+            source.close();
+            openEntryById(entry.id);
+          };
+        }).catch(function (err) {
+          if (!current()) return;
+          content.textContent = err.message || "这次没能打开日记。";
+          var retry = document.createElement("button");
+          retry.className = "btn ghost small";
+          retry.textContent = "重试";
+          retry.onclick = function () { window.previewJournalSource(id, point); };
+          content.appendChild(retry);
+        });
+    };
+  }
+  // 原生模态框在普通隐私遮罩之上，切到后台时先收起，保留下面的阅读位置。
+  document.addEventListener("visibilitychange", function () {
+    if (document.hidden && typeof _privacyCurtainOpen !== "undefined" && _privacyCurtainOpen) {
+      if (source && source.open) source.close();
+      if ($("storyDirectory") && $("storyDirectory").open) $("storyDirectory").close();
+    }
+  });
+
   // 只在把手上跟随拖动，面板中的滑块、正文滚动仍由浏览器处理。
-  ["appMenu", "appearanceDialog", "writerModes"].forEach(function (id) {
+  ["appMenu", "appearanceDialog", "writerModes", "sourceSheet", "storyDirectory"].forEach(function (id) {
     var dialog = $(id);
+    if (!dialog) return;
     var grip = dialog.querySelector(".sheet-handle");
     var start, pointer;
     function reset() {

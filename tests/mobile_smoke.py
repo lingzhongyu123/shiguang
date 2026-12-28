@@ -181,6 +181,24 @@ def check(page, client, output):
     page.wait_for_selector(".story-source mark")
     capture("story")
     click(".story-source button")
+    page.wait_for_selector("#sourceSheet[open] mark")
+    assert page.inner_text("#sourceReturn") == "返回后来呢"
+    assert page.inner_text("#sourceContent mark") == JOURNALS[0][2]
+    capture("source")
+    click(".source-meta button:first-child")
+    assert page.locator("#sourceContent mark").count() == 0
+    click(".source-meta button:last-child")
+    assert page.locator("#sourceContent mark").count() == 1
+    assert page.evaluate("window.__sgHandleBack()")
+    assert page.locator("#sourceSheet").is_hidden()
+    assert page.locator(".story-source mark").is_visible()
+    before = llm.call_glm.call_count
+    click("#navTabs [data-pane=chat]")
+    click("#navTabs [data-pane=log]")
+    assert page.locator(".story-source mark").is_visible()
+    assert llm.call_glm.call_count == before
+    click(".story-source button")
+    click("#sourceTimeline:enabled")
     page.wait_for_selector('#tlReader[data-eid="1"]')
     page.evaluate("window.scrollTo(0, 0)")
     assert page.get_attribute(".mrail-node.is-current", "data-mrail-ym") == "2026-05"
@@ -198,6 +216,11 @@ def check(page, client, output):
     assert page.locator("#tlReader .journal-text").is_visible()
     page.wait_for_selector("#toast.show", state="hidden")
     capture("read")
+    click(".reader-later-btn")
+    page.wait_for_selector(".story-point")
+    click("#btnStoryBack")
+    page.wait_for_selector("#logList.is-reading")
+    assert page.locator("#tlReader .journal-text").is_visible()
     # Typography settings (Aa)
     click("#btnReaderPrefs")
     click('[data-rp-key="theme"][data-rp-val="warm"]')
@@ -271,6 +294,18 @@ def check(page, client, output):
     click("#btnTopicView")
     check_story_modes()
     capture("topics")
+    click("#openDirectory")
+    assert page.locator("#directoryLinks button").count() == 10
+    capture("directory")
+    click('[data-topic="past-self"]')
+    page.wait_for_selector('[data-ref-mode="past-self"][aria-pressed=true]')
+    assert page.locator('[data-ref-mode="past-self"]').evaluate("""b => {
+      const rail = b.parentNode.getBoundingClientRect(), rect = b.getBoundingClientRect();
+      return rect.left >= rail.left && rect.right <= rail.right;
+    }""")
+    click("#openDirectory")
+    page.keyboard.press("Escape")
+    page.wait_for_selector("#storyDirectory", state="hidden")
     click("#btnJournalView")
     click("#navTabs [data-pane=chat]")
     capture("chat")
@@ -294,6 +329,30 @@ def check(page, client, output):
     assert "7 天" in page.inner_text("#scopeLabel")
     page.select_option("#askRange", "all")
     click(".chat-scope-toggle")
+    # A long AI answer must not pull someone out of an older paragraph.
+    page.evaluate("""() => {
+      renderAskStreaming("帮我回看最近跑步的想法", "每一次出发，都有些不同。沿着河边跑的时候，可以不看配速。".repeat(46));
+      $("chatMessages").scrollTop = 92;
+    }""")
+    page.wait_for_selector("#chatLatest")
+    page.evaluate('updateAskStreamBubble("先回看当时的原话。沿着河边跑的时候，可以不看配速。".repeat(58))')
+    assert page.evaluate('$("chatMessages").scrollTop') == 92
+    capture("chat-scroll")
+    click("#navTabs [data-pane=record]")
+    click("#navTabs [data-pane=chat]")
+    assert page.evaluate('$("chatMessages").scrollTop') == 92
+    page.evaluate("""renderAskResult({answered:true, answer:'慢慢跑。'.repeat(520),
+      sources:[{id:1, date:'2026-05-04'}], coverage:{}}, true)""")
+    assert page.evaluate('$("chatMessages").scrollTop') == 92
+    click("#chatLatest")
+    page.wait_for_selector("#chatLatest", state="hidden")
+    click('#askResult [data-source="1"]')
+    page.wait_for_selector("#sourceContent h2")
+    assert page.inner_text("#sourceReturn") == "返回对话"
+    page.keyboard.press("Escape")
+    page.wait_for_selector("#sourceSheet", state="hidden")
+    assert page.locator("#askResult").is_visible()
+    page.evaluate("resetAskChat()")
     click("#navTabs [data-pane=profile]")
     click("[data-profile-revise]")
     page.fill("#profileRevision", "喜欢清晨在湖边慢跑")
@@ -310,7 +369,20 @@ def check(page, client, output):
     click("#navTabs [data-pane=record]")
     click("#btnWriteOpen")
     page.fill("#inRaw", "模拟写作中的草稿")
+    page.evaluate("archiveReady(2, null)")
+    assert page.locator("#btnWriteSubmit").is_visible()
+    assert page.input_value("#inRaw") == "模拟写作中的草稿"
     click("#btnWriteDone")
+    click("#navTabs [data-pane=log]")
+    page.wait_for_selector("#archiveNotice")
+    assert page.locator(".tl-slot.selected").evaluate("""slot => {
+      const track = slot.parentNode.getBoundingClientRect(), rect = slot.getBoundingClientRect();
+      return rect.left >= track.left - 1 && rect.right <= track.right + 1;
+    }""")
+    capture("archive-notice")
+    click("#archiveNotice")
+    page.wait_for_selector('#tlReader[data-eid="2"]')
+    assert page.locator("#archiveNotice").is_hidden()
     page.reload()
     page.wait_for_selector("#navTabs")
     assert page.input_value("#inRaw") == "模拟写作中的草稿"
@@ -324,6 +396,11 @@ def check(page, client, output):
     for tab in ["record", "log", "chat", "profile", "mem"]:
         click("#navTabs [data-pane=" + tab + "]")
         capture("small-" + tab)
+    click("#navTabs [data-pane=record]")
+    click("#btnRevisitOpen")
+    page.wait_for_selector("#sourceContent h2")
+    capture("small-source")
+    click("#sourceReturn")
     page.set_viewport_size({"width": 1100, "height": 860})
     page.emulate_media(color_scheme="light")
     click("#navTabs [data-pane=record]")

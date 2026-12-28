@@ -198,6 +198,11 @@ function api(method, path, body, signal) {
 /* ---- 登录 ---- */
 function showLogin() {
   $("launch").hidden = true;
+  resetChatView();
+  _archiveRefresh = null;
+  setArchiveNotice(null);
+  if ($("sourceSheet") && $("sourceSheet").open) $("sourceSheet").close();
+  if ($("storyDirectory") && $("storyDirectory").open) $("storyDirectory").close();
   if (typeof setPureScenery === "function") setPureScenery(false);
   if (typeof setFocusWriter === "function") setFocusWriter(false);
   if (typeof setOfflineMode === "function") setOfflineMode(false);
@@ -427,7 +432,7 @@ function applyBootstrap(data, reqLimit) {
   });
 }
 
-function refreshAll() {
+function refreshAll(archive) {
   var pageSize = state.entriesPageSize || 60;
   var reqLimit = Math.min(500, Math.max(pageSize, state.entriesLoadedCount || pageSize));
   var targetMonth = state.calMonth || todayKey().slice(0, 7);
@@ -438,6 +443,17 @@ function refreshAll() {
     .then(function (data) {
       if (request !== _bootstrapRequest) return;
       if (!data || !Array.isArray(data.entries)) throw new Error("启动数据不完整");
+      // 在等待归档数据时，也可能已开始写下一篇或打开原文。
+      if (archive && archive.type === "archive") {
+        if (_archiveRefresh !== archive || !canRefreshArchive()) return;
+        if (archive.follow && isWaitingForEntry(archive.selected) &&
+            data.entries.some(function (entry) { return entry.id === archive.id; })) {
+          _jumpToNew = archive.id;
+          setArchiveNotice(null);
+          toast("已归档");
+        }
+      }
+      _archiveRefresh = null;
       if (typeof setOfflineMode === "function") setOfflineMode(false);
       applyBootstrap(data, reqLimit);
       if (typeof saveOfflineVault === "function") saveOfflineVault(data);
@@ -530,7 +546,7 @@ function loadMoreEntries() {
 }
 
 /* ---- 页签 ---- */
-function switchPane(name) {
+function switchPane(name, fromNav) {
   var prevPane = document.body && document.body.dataset ? document.body.dataset.pane : "";
   if (prevPane && prevPane !== name && typeof rememberPaneScroll === "function") {
     rememberPaneScroll(prevPane);
@@ -538,7 +554,8 @@ function switchPane(name) {
   if (typeof setPureScenery === "function") setPureScenery(false);
   if (typeof setFocusWriter === "function") setFocusWriter(false);
   setReadingMode(false);
-  if (typeof showJournalView === "function") showJournalView();
+  // 底栏临时切走时保留分析请求、展开的原文和横向位置。显式跳到某篇日志才重置。
+  if (!fromNav && typeof showJournalView === "function") showJournalView();
   if (typeof updateAppShell === "function") updateAppShell(name);
   if (name !== "record" && typeof pushBackSentinel === "function") pushBackSentinel();
   if (typeof sgHaptic === "function") sgHaptic(6);
@@ -555,7 +572,7 @@ function switchPane(name) {
   });
   if (name === "chat") {
     window.scrollTo(0, 0);
-    scrollChatToBottom();
+    restoreChatPosition();
   } else if (typeof restorePaneScroll === "function") {
     restorePaneScroll(name);
   } else {
@@ -566,6 +583,13 @@ function switchPane(name) {
   p.style.animation = "none";
   void p.offsetWidth;  // 强制回流以重启动画
   p.style.animation = "";
+  if (name === "log" && typeof reflectionRequest !== "undefined" && reflectionRequest &&
+      reflectionRequest.syncNav) reflectionRequest.syncNav();
+  if (name === "log") alignVisibleTimeline();
+  if (_archiveRefresh) {
+    _archiveRefresh.follow = false;
+    refreshArchiveWhenIdle();
+  }
 }
 document.querySelectorAll("nav.tabs button").forEach(function (b) {
   b.onclick = function () {
@@ -575,7 +599,7 @@ document.querySelectorAll("nav.tabs button").forEach(function (b) {
       else window.scrollTo({ top: 0, behavior: behavior });
       return;
     }
-    switchPane(b.dataset.pane);
+    switchPane(b.dataset.pane, true);
   };
 });
 
@@ -612,6 +636,43 @@ function greet() {
    前端兜底防止极端情况下无限轮询)。 */
 var _poller = null;
 
+// 整理结束只在仍停留于等待页时选中新篇。其他地方用书签提示，避免强制跳页或重建阅读器。
+var _archiveRefresh = null;
+function setArchiveNotice(id) {
+  var notice = $("archiveNotice");
+  if (!notice) return;
+  notice.hidden = !id;
+  var tab = document.querySelector('#navTabs [data-pane="log"]');
+  if (tab) tab.setAttribute("aria-label", id ? "日志，有新整理好的日记" : "日志");
+  if (tab && tab.classList.toggle) tab.classList.toggle("has-archive", !!id);
+  notice.onclick = id ? function () { openEntryById(id); } : null;
+  notice.dataset.entry = id ? String(id) : "";
+}
+function canRefreshArchive() {
+  var pane = document.body.dataset && document.body.dataset.pane;
+  return !_readingMode && _editingEntry === null && !_profileRevision &&
+    !document.querySelector("dialog[open]") && pane !== "record" && pane !== "mem" &&
+    !(typeof reflectionRequest !== "undefined" && reflectionRequest);
+}
+function isWaitingForEntry(selected) {
+  return document.body.dataset && document.body.dataset.pane === "log" && _selectedEntryId === selected &&
+    !state.selectedDate && !state.selectedMonth && !_filterLoading && $("searchCard").hidden &&
+    $("calendarCard").hidden && (typeof _logDisplayMode === "undefined" || _logDisplayMode === "timeline") &&
+    (typeof _timelineZoom === "undefined" || _timelineZoom === 1) && (window.scrollY || 0) < 60;
+}
+function refreshArchiveWhenIdle() {
+  var archive = _archiveRefresh;
+  if (!archive || archive.busy || !canRefreshArchive()) return;
+  archive.busy = true;
+  refreshAll(archive).finally(function () { archive.busy = false; });
+}
+function archiveReady(id, pending) {
+  var follow = !!pending && pending.follow && isWaitingForEntry(pending.selected) && canRefreshArchive();
+  _archiveRefresh = {type:"archive", id:id, selected:_selectedEntryId, follow:follow};
+  setArchiveNotice(id);
+  refreshArchiveWhenIdle();
+}
+
 /* 失败原文暂存(多任务叠加时拼接,不互相覆盖) */
 function stashFailedRaw(raw) {
   try {
@@ -622,7 +683,10 @@ function stashFailedRaw(raw) {
 }
 
 function pollJob(jid, btn) {
+  // 点「查看处理进度」时沿用当前任务，避免重置计时或遗失写作页的提交按钮。
+  if (_poller && _poller.jid === jid && !btn) return;
   if (_poller) {
+    btn = btn || _poller.submitBtn;
     // 覆盖旧轮询器前,先把旧任务的终态查一次:失败的原文暂存、完成的提示归档,
     // 不让被顶掉的任务静默消失(典型:启动续接的任务被新提交覆盖)
     var oldJid = _poller.jid;
@@ -639,15 +703,17 @@ function pollJob(jid, btn) {
   var t0 = Date.now();
   try { localStorage.setItem("sg_job", JSON.stringify({ id: jid, t: t0 })); } catch (e) {}
   var errs = 0;  // 网络闪断容忍:连续 3 次失败才放弃
-  var p = { jid: jid, ival: null };
+  var p = { jid: jid, ival: null, submitBtn:btn };
   function finish(job, errMsg) {
     clearInterval(p.ival);
     if (_poller === p) _poller = null;
     // job 为 null = 没拿到终态(网络断/登录过期/墙钟超时):保留 sg_job 供刷新后续接,
     // 原文还在服务端 jobs 表里,不能因为前端断连就当任务没了
     var known = !!job;
-    _pendingNew = null;  // 骨架卡片撤下(完成→_jumpToNew 填充;失败→toast 提示)
-    renderLog();
+    var pending = _pendingNew;
+    _pendingNew = null;
+    if ($("pendingEntry")) $("pendingEntry").remove();
+    if (!_readingMode && !_tlVisibleEntries.length) renderLog();
     if (known) {
       try {
         var j = JSON.parse(localStorage.getItem("sg_job") || "null");
@@ -666,12 +732,7 @@ function pollJob(jid, btn) {
       toast("任务记录已不存在(可能恢复过备份),无法续接");
     } else if (job && job.status === "done") {
       if (typeof markPendingMergedJots === "function") markPendingMergedJots(job.entryId);
-      clearTimelineFilter();
-      renderCalendar();
-      _jumpToNew = job.entryId || true;
-      refreshAll();
-      switchPane("log");
-      toast("已归档");
+      archiveReady(job.entryId, pending);
     } else {
       var raw = job ? job.raw : "";
       if (!known) {
@@ -702,7 +763,7 @@ function pollJob(jid, btn) {
       if (_poller !== p) return;
       if (job.status === "queued" || job.status === "running") {
         errs = 0;
-        var stages = { embedding: "正在检索相关记忆…", generating: "GLM 正在整理与提炼…", saving: "正在归档…" };
+        var stages = { embedding: "正在查找相关记忆…", generating: "拾光正在整理日记…", saving: "正在归档…" };
         var sec = Math.round((Date.now() - t0) / 1000);
         $("procHint").hidden = false;
         $("procHint").textContent = (btn ? "" : "后台任务:") + (stages[job.stage] || "排队/处理中…") + "(" + sec + "s)";
@@ -773,6 +834,7 @@ $("btnProcess").onclick = function () {
     toast("还没有归档日志,先记录几条再总结"); return;
   }
   var btn = $("btnProcess");
+  var sentFromWriter = document.body.classList && document.body.classList.contains("writing-open");
   btn.disabled = true;
   btn.innerHTML = '<span class="spin"></span>正在整理…';
   if (typeof syncWriterSubmitState === "function") syncWriterSubmitState(true);
@@ -821,16 +883,25 @@ $("btnProcess").onclick = function () {
     try { localStorage.removeItem("sg_submission"); } catch (e) {}
     try { localStorage.removeItem("sg_draft_cursor"); } catch (e) {}
     if (typeof showPasteTitleBanner === "function") showPasteTitleBanner(null);
-    _pendingNew = { t0: Date.now() };  // 日志页置顶骨架卡片,边等边看得到进度
-    renderLog();
+    var pending = _pendingNew = { t0: Date.now() };
+    if (!_readingMode) renderLog();
     if (typeof sgHaptic === "function") sgHaptic(14);
-    var wasWriting = document.body.classList && document.body.classList.contains("writing-open");
-    if (wasWriting && typeof flashWriterSuccess === "function") {
+    function goToProgress() {
+      if (_pendingNew !== pending || $("inRaw").value ||
+          (document.body.dataset && document.body.dataset.pane !== "record") ||
+          (sentFromWriter && !document.body.classList.contains("writing-open")) ||
+          document.querySelector("dialog[open]")) return;
+      switchPane("log");
+      window.scrollTo(0, 0);
+      pending.selected = _selectedEntryId;
+      pending.follow = true;
+    }
+    if (sentFromWriter && typeof flashWriterSuccess === "function") {
       flashWriterSuccess();
-      setTimeout(function () { switchPane("log"); }, prefersReducedMotion() ? 0 : 380);
+      setTimeout(goToProgress, prefersReducedMotion() ? 0 : 380);
     } else {
       if (typeof syncWriterSubmitState === "function") syncWriterSubmitState(false);
-      switchPane("log");
+      goToProgress();
     }
     pollJob(r.jobId, btn);
     toast(typeof pickWarmSaveToast === "function" ? pickWarmSaveToast(mode) : "原文已保存，可以稍后回来查看");
@@ -1361,10 +1432,19 @@ function scrollTimelineToEntry(eid, instant) {
   var smooth = !instant && !prefersReducedMotion();
   _tlProgrammaticUntil = Date.now() + (smooth ? 420 : 120);
   if (typeof track.scrollTo === "function") {
-    track.scrollTo({ left: targetLeft, behavior: smooth ? "smooth" : "auto" });
+    track.scrollTo({ left: targetLeft, behavior: smooth ? "smooth" : "instant" });
   } else {
     track.scrollLeft = targetLeft;
   }
+}
+
+// 隐藏页签时浏览器返回的宽度和偏移量均为 0，重新可见后按实际选择定位。
+function alignVisibleTimeline() {
+  var track = $("tlTrack");
+  if (!track || !track.clientWidth || !_selectedEntryId) return;
+  clearTimeout(_tlScrollTimer);
+  scrollTimelineToEntry(_selectedEntryId, true);
+  if (typeof scheduleTimelineFocusScale === "function") scheduleTimelineFocusScale();
 }
 
 function selectTimelineEntry(eid, opts) {
@@ -1418,7 +1498,7 @@ function selectTimelineEntry(eid, opts) {
 
 function detectSettledTimelineEntry() {
   var track = $("tlTrack");
-  if (!track || !track.querySelectorAll) return;
+  if (!track || track.clientWidth === 0 || !track.querySelectorAll) return;
   var slots = track.querySelectorAll(".tl-slot[data-eid]");
   if (!slots || !slots.length) return;
   var scrollLeft = track.scrollLeft || 0;
@@ -1468,6 +1548,7 @@ function setReadingMode(enabled) {
   if (!enabled) {
     if (typeof closeReaderPopups === "function") closeReaderPopups();
     if (typeof setReaderChromeHidden === "function") setReaderChromeHidden(false);
+    if (_archiveRefresh) setTimeout(refreshArchiveWhenIdle, 0);
   } else if (typeof applyReaderPrefs === "function") {
     applyReaderPrefs();
     if (typeof updateReaderProgressBar === "function") setTimeout(updateReaderProgressBar, 30);
@@ -1511,7 +1592,7 @@ function bindTimelineTools() {
 
 if (document.addEventListener) {
   document.addEventListener("keydown", function (e) {
-    if (!_readingMode) return;
+    if (!_readingMode || document.querySelector("dialog[open]")) return;
     if (e.key === "Escape") setReadingMode(false);
     if (_editingEntry !== null || e.altKey || e.ctrlKey || e.metaKey) return;
     if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
@@ -1563,7 +1644,7 @@ function renderLog(opts) {
 
   var pendingHtml = "";
   if (_pendingNew) {
-    pendingHtml = '<div class="card" style="padding:12px 14px;display:flex;align-items:center;gap:10px">' +
+    pendingHtml = '<div class="card" id="pendingEntry" style="padding:12px 14px;display:flex;align-items:center;gap:10px">' +
       '<span class="spin2"></span><div><b>正在整理刚才提交的日志</b>' +
       '<div class="hint" id="pendStage">排队/处理中…</div></div></div>';
   }
@@ -1757,7 +1838,7 @@ function renderLog(opts) {
 
 if (typeof window !== "undefined" && window.addEventListener) {
   window.addEventListener("resize", function () {
-    if (_selectedEntryId && $("tlTrack")) scrollTimelineToEntry(_selectedEntryId, true);
+    alignVisibleTimeline();
   });
 }
 
@@ -2127,6 +2208,7 @@ function openEntryById(eid) {
   if (status) status.textContent = "";
   return api("GET", "/api/entries/" + encodeURIComponent(eid)).then(function (entry) {
     if (request !== _timelineRequest || _editingEntry !== null) return;
+    if ($("archiveNotice") && $("archiveNotice").dataset.entry === String(entry.id)) setArchiveNotice(null);
     _pinnedEntryIds[entry.id] = true;
     var existing = state.entries.findIndex(function (e) { return e.id === entry.id; });
     if (existing < 0) state.entries.push(entry);
@@ -2143,9 +2225,14 @@ function openEntryById(eid) {
   }).catch(function (e) { toast(e.message); });
 }
 
+function viewJournalSource(eid, point) {
+  if (typeof window.previewJournalSource === "function") return window.previewJournalSource(eid, point);
+  return openEntryById(eid);
+}
+
 function bindSourceLinks(box) {
   box.querySelectorAll("[data-source]").forEach(function (b) {
-    b.onclick = function () { openEntryById(b.dataset.source); };
+    b.onclick = function () { viewJournalSource(b.dataset.source); };
   });
 }
 
@@ -2233,6 +2320,7 @@ function renderJobs(jobs) {
           _pendingNew = null;
           $("btnProcess").disabled = false;
           $("btnProcess").textContent = "提交并处理";
+          if (typeof syncWriterSubmitState === "function") syncWriterSubmitState(false);
           $("procHint").textContent = DEFAULT_HINT;
           renderLog();
         }
@@ -2277,7 +2365,11 @@ function renderJobs(jobs) {
           return;
         }
         if (retried && $('inRaw').value === retried.raw) { $('inRaw').value = ''; saveDraft(); }
-        _pendingNew = {t0: Date.now()}; renderLog(); switchPane('log'); pollJob(r.jobId, null);
+        _pendingNew = {t0: Date.now(), follow:true, selected:_selectedEntryId};
+        renderLog();
+        switchPane('log');
+        window.scrollTo(0, 0);
+        pollJob(r.jobId, null);
       }).catch(function (e) { toast(e.message); }).finally(function () { b.disabled = false; refreshJobs(); });
     };
   });
@@ -3089,11 +3181,32 @@ function buildAskResponseHtml(res) {
   return h;
 }
 
-function scrollChatToBottom() {
+// 仅当用户停在末尾时跟随生成。记录滚动位置，避免切页、换键盘高度或替换最终回复时跳动。
+var _chatFollowing = true;
+var _chatPosition = 0;
+function trackChatPosition() {
   var sc = $("chatMessages");
-  if (sc && typeof sc.scrollHeight === "number") {
-    sc.scrollTop = sc.scrollHeight;
-  }
+  if (!sc || sc.clientHeight <= 0 || !sc.scrollHeight || $("askResult").hidden) return;
+  _chatPosition = sc.scrollTop;
+  _chatFollowing = sc.scrollHeight - sc.clientHeight - sc.scrollTop <= 36;
+  if ($("chatLatest")) $("chatLatest").hidden = _chatFollowing;
+}
+function restoreChatPosition() {
+  var sc = $("chatMessages");
+  if (!sc || !sc.clientHeight) return;
+  sc.scrollTop = _chatFollowing && !$("askResult").hidden ? sc.scrollHeight : _chatPosition;
+  trackChatPosition();
+}
+function scrollChatToBottom() {
+  _chatFollowing = true;
+  _chatPosition = 0;
+  if ($("chatLatest")) $("chatLatest").hidden = true;
+  restoreChatPosition();
+}
+$("chatMessages").addEventListener("scroll", trackChatPosition, {passive:true});
+if ($("chatLatest")) $("chatLatest").onclick = scrollChatToBottom;
+if (typeof ResizeObserver === "function") {
+  new ResizeObserver(restoreChatPosition).observe($("chatMessages"));
 }
 
 function syncAskWelcome() {
@@ -3102,7 +3215,7 @@ function syncAskWelcome() {
   if (welcome && box) welcome.hidden = !box.hidden;
 }
 
-function renderAskResult(res) {
+function renderAskResult(res, keepPosition) {
   var box = $("askResult");
   box.hidden = false;
   syncAskWelcome();
@@ -3127,7 +3240,8 @@ function renderAskResult(res) {
 
   box.innerHTML = h;
   bindSourceLinks(box);
-  scrollChatToBottom();
+  if (keepPosition) restoreChatPosition();
+  else scrollChatToBottom();
   var fuBtn = $("btnAskFollowup");
   if (fuBtn) {
     fuBtn.onclick = function () {
@@ -3137,7 +3251,6 @@ function renderAskResult(res) {
         answer: res.answer || "",
         sourceIds: (res.sources || []).map(function (s) { return s.id; })
       });
-      $("askQuestion").value = "";
       $("askQuestion").focus();
     };
   }
@@ -3173,6 +3286,21 @@ var _askTurns = [];
 var _activeThreadId = null;
 var _chatThreads = [];
 var _chatSidebarOpen = false;
+var _chatEpoch = 0;
+var _chatLoad = 0;
+
+function resetChatView() {
+  _chatEpoch++;
+  _chatLoad++;
+  clearInterval(_askTimer);
+  _askTimer = _askCtrl = null;
+  $("btnAsk").disabled = false;
+  $("btnAskCancel").hidden = true;
+  $("askStatus").textContent = "";
+  $("askError").hidden = true;
+  $("askError").textContent = "";
+  scrollChatToBottom();
+}
 
 function setChatSidebarOpen(open) {
   _chatSidebarOpen = !!open;
@@ -3272,6 +3400,7 @@ function loadChatThreads() {
 function resetAskChat() {
   var box = $("askResult");
   if (box) { box.hidden = true; box.innerHTML = ""; }
+  resetChatView();
   syncAskWelcome();
   _lastAsk = null;
   _askTurns = [];
@@ -3283,7 +3412,10 @@ function resetAskChat() {
 
 function openChatThread(tid) {
   if (!tid) { resetAskChat(); return; }
+  var load = ++_chatLoad;
   api("GET", "/api/chats/" + tid).then(function (data) {
+    if (load !== _chatLoad) return;
+    resetChatView();
     var msgs = Array.isArray(data.messages) ? data.messages : [];
     var turns = [];
     for (var i = 0; i < msgs.length; i++) {
@@ -3330,9 +3462,12 @@ function openChatThread(tid) {
     } else {
       var box = $("askResult");
       if (box) { box.hidden = true; box.innerHTML = ""; }
+      syncAskWelcome();
+      _lastAsk = null;
+      clearLastAsk();
     }
   }).catch(function (err) {
-    toast("加载对话失败：" + (err.message || err));
+    if (load === _chatLoad) toast("加载对话失败：" + (err.message || err));
   });
 }
 
@@ -3435,7 +3570,7 @@ function restoreLastAsk() {
     _activeThreadId = saved.threadId || null;
     _askTurns = Array.isArray(saved.turns) ? saved.turns.slice(-8) : [];
     renderChatThreadSelect();
-    if (saved.question) $("askQuestion").value = saved.question;
+    // 已发出的问题在历史气泡中展示，不填回输入框覆盖用户的新问题。
     if (saved.range) {
       $("askRange").value = saved.range;
       if ($("askRange").dispatchEvent) $("askRange").dispatchEvent(new Event("change"));
@@ -3520,7 +3655,7 @@ function updateAskStreamBubble(previewText) {
   var cleanPrev = cleanChatProse(previewText);
   if (!cleanPrev) return;
   el.innerHTML = md(cleanPrev).replace(/\n/g, "<br>") + '<span class="ask-cursor" aria-hidden="true"></span>';
-  scrollChatToBottom();
+  if (_chatFollowing) restoreChatPosition();
 }
 
 function streamAsk(reqBody, signal, onPreview) {
@@ -3608,6 +3743,8 @@ function postEventStream(path, reqBody, signal, onPreview) {
 $("btnAsk").onclick = function () {
   var q = ($("askQuestion").value || "").trim();
   if (!q) { toast("请先输入想聊的内容"); return; }
+  ++_chatLoad;
+  var epoch = ++_chatEpoch;
   var rng = computeAskRange($("askRange").value, $("askStart").value, $("askEnd").value);
   var btn = $("btnAsk");
   var cancelBtn = $("btnAskCancel");
@@ -3632,11 +3769,17 @@ $("btnAsk").onclick = function () {
   if (hist.length) reqBody.history = hist;
   // 立即上屏用户气泡，不等接口返回
   $("askQuestion").value = "";
+  if ($("askQuestion").dispatchEvent) $("askQuestion").dispatchEvent(new Event("input"));
   renderAskStreaming(q, "");
   streamAsk(reqBody, _askCtrl ? _askCtrl.signal : undefined, function (previewText) {
+    if (epoch !== _chatEpoch) return;
     gotPreview = true;
     updateAskStreamBubble(previewText);
   }).then(function (res) {
+    if (epoch !== _chatEpoch) {
+      if (_authenticated && res.threadId) loadChatThreads();
+      return;
+    }
     $("askStatus").textContent = "";
     if (res.threadId) {
       _activeThreadId = res.threadId;
@@ -3654,25 +3797,47 @@ $("btnAsk").onclick = function () {
     };
     saveLastAsk(_lastAsk);
     setAskFollowup(null);
-    renderAskResult(res);
+    renderAskResult(res, true);
     renderChatThreadSelect();
   }).catch(function (e) {
+    if (epoch !== _chatEpoch) return;
     $("askStatus").textContent = "";
-    $("askQuestion").value = q;
-    if (_askTurns.length) renderAskResult(_askTurns[_askTurns.length - 1].result);
+    var field = $("askQuestion");
+    var hasNext = !!field.value.trim();
+    if (!hasNext) {
+      field.value = q;
+      if (field.dispatchEvent) field.dispatchEvent(new Event("input"));
+    }
+    if (_askTurns.length) renderAskResult(_askTurns[_askTurns.length - 1].result, true);
     else { $("askResult").hidden = true; $("askResult").innerHTML = ""; syncAskWelcome(); }
-    if (e && e.name === "AbortError") {
+    var cancelled = e && e.name === "AbortError";
+    if (cancelled && !hasNext) {
       toast("已取消本次发送");
       return;
     }
     errBox.hidden = false;
-    errBox.textContent = e.message || "对话失败或响应超时，请稍后重试。";
+    errBox.textContent = cancelled ? "已取消上一条。" : (e.message || "没有收到回复，请稍后重试。");
+    if (hasNext) {
+      var recover = document.createElement("button");
+      recover.className = "btn small ghost";
+      recover.textContent = "找回上一条";
+      recover.onclick = function () {
+        field.value = q + (field.value ? "\n\n" + field.value : "");
+        if (field.dispatchEvent) field.dispatchEvent(new Event("input"));
+        errBox.hidden = true;
+        field.focus();
+      };
+      errBox.appendChild(recover);
+    }
   }).finally(function () {
+    if (epoch !== _chatEpoch) return;
     clearInterval(_askTimer);
     _askTimer = null;
     _askCtrl = null;
     btn.disabled = false;
     if (cancelBtn) cancelBtn.hidden = true;
+    if ($("askResult").hidden) scrollChatToBottom();
+    else restoreChatPosition();
   });
 };
 
@@ -3697,13 +3862,16 @@ window.__sgIncomingShare = function (text) {
 
 window.__sgHandleBack = function () {
   if (typeof closePrivacyCurtain === "function" && closePrivacyCurtain()) return true;
+  if ($("sourceSheet") && $("sourceSheet").open) { $("sourceSheet").close(); return true; }
+  if ($("storyDirectory") && $("storyDirectory").open) { $("storyDirectory").close(); return true; }
   if ($("writerModes") && $("writerModes").open) { $("writerModes").close(); return true; }
   if (typeof closeCardActionSheet === "function" && closeCardActionSheet()) return true;
   if (typeof closeAppearanceDialog === "function" && closeAppearanceDialog()) return true;
   if (typeof setPureScenery === "function" && setPureScenery(false)) return true;
   if (typeof setFocusWriter === "function" && setFocusWriter(false)) return true;
   if (typeof closeAppMenu === "function" && closeAppMenu()) return true;
-  if (typeof reflectionRequest !== "undefined" && reflectionRequest && $("btnStoryBack")) {
+  if (document.body.dataset && document.body.dataset.pane === "log" &&
+      typeof reflectionRequest !== "undefined" && reflectionRequest && $("btnStoryBack")) {
     $("btnStoryBack").click();
     return true;
   }
