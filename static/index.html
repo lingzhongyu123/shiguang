@@ -23,6 +23,8 @@
 <link rel="stylesheet" href="/appearance.css?v=2">
 <link rel="stylesheet" href="/folio.css?v=4">
 <link rel="stylesheet" href="/pocket.css?v=3">
+<link rel="stylesheet" href="/almanac.css?v=2">
+<link rel="stylesheet" href="/gestures.css?v=2">
 </head>
 <body data-pane="record">
 <div id="sceneryStage" aria-hidden="true">
@@ -267,6 +269,7 @@
   <div id="journalViews" role="group" aria-label="日志视图">
     <button type="button" id="btnJournalView" aria-pressed="true">时间轴</button>
     <button type="button" id="btnFilmView" aria-pressed="false">胶片</button>
+    <button type="button" id="btnAlmanacView" aria-pressed="false">年鉴</button>
     <button type="button" id="btnTopicView" aria-pressed="false">思想演变</button>
   </div>
   <section id="storyPanel" aria-label="思想演变" hidden></section>
@@ -442,6 +445,17 @@
 
 <!-- 画像 -->
 <section id="pane-profile" class="pane" hidden>
+  <button type="button" class="almanac-hero" id="almanacHeroCard">
+    <div class="almanac-hero-top">
+      <span class="almanac-hero-kicker">✦ 成长年鉴 · 思想画册</span>
+      <span class="almanac-hero-badge" id="almanacHeroBadge">轻点翻阅</span>
+    </div>
+    <h2 class="almanac-hero-title" id="almanacHeroTitle">翻开你的成长年鉴画册</h2>
+    <div class="almanac-hero-foot">
+      <span id="almanacHeroMeta">一屏一件事，随时秒开翻阅</span>
+      <span class="almanac-hero-cta">翻阅画册 →</span>
+    </div>
+  </button>
   <div class="card profile-quick-card">
     <div class="profile-quick-row">
       <div class="profile-quick-text">
@@ -477,6 +491,33 @@
   <button data-pane="profile">画像</button>
 </nav>
 <div class="toast" id="toast" role="status"></div>
+<div class="reader-edge-peek" id="readerEdgePeek" aria-hidden="true" hidden>
+  <span class="reader-edge-peek-dir"></span>
+  <span class="reader-edge-peek-date"></span>
+  <strong class="reader-edge-peek-title"></strong>
+</div>
+<div class="reader-dismiss-pill" id="readerDismissPill" aria-hidden="true" hidden>继续拉动返回</div>
+<div class="tab-swipe-hint" id="tabSwipeHint" aria-hidden="true" hidden></div>
+<section class="almanac-deck" id="almanacDeck" role="dialog" aria-modal="true" aria-label="成长年鉴画册" data-accent="mountain" hidden>
+  <div class="almanac-bg" aria-hidden="true"></div>
+  <div class="almanac-bars" id="almanacBars" role="tablist" aria-label="画册进度"></div>
+  <div class="almanac-topbar">
+    <div class="almanac-brand">
+      <strong>成长年鉴</strong>
+      <span id="almanacUpdatedAt">随时翻阅 · 可一键编撰</span>
+    </div>
+    <div class="almanac-top-actions">
+      <button type="button" class="almanac-pill-btn" id="btnAlmanacRefresh">一键编撰</button>
+      <button type="button" class="almanac-close-btn" id="btnAlmanacClose" aria-label="关闭成长年鉴">×</button>
+    </div>
+  </div>
+  <div class="almanac-track" id="almanacTrack"></div>
+  <div class="almanac-foot">
+    <button type="button" class="almanac-nav-btn" id="btnAlmanacPrev">‹ 上一张</button>
+    <span class="almanac-counter" id="almanacCounter">1 / 1</span>
+    <button type="button" class="almanac-nav-btn" id="btnAlmanacNext">下一张 ›</button>
+  </div>
+</section>
 <dialog id="sourceSheet" class="sg-dialog" aria-label="阅读来源日记">
   <div class="sheet-handle" aria-hidden="true"></div>
   <div class="source-bar">
@@ -668,8 +709,8 @@
 </dialog>
 <input type="file" id="fileImport" accept=".json" hidden>
 
-<script src="/app.js?v=62"></script>
-<script src="/offline.js?v=2"></script>
+<script src="/app.js?v=64"></script>
+<script src="/offline.js?v=3"></script>
 <script src="/appearance.js?v=3"></script>
 <script src="/scenery.js?v=4"></script>
 <script src="/writer.js?v=4"></script>
@@ -677,10 +718,12 @@
 <script src="/jots.js?v=3"></script>
 <script src="/explore.js?v=4"></script>
 <script src="/growth.js?v=3"></script>
-<script src="/reader.js?v=5"></script>
+<script src="/almanac.js?v=2"></script>
+<script src="/reader.js?v=6"></script>
+<script src="/gestures.js?v=2"></script>
 <script src="/reflections.js?v=8"></script>
 <script src="/native.js?v=4"></script>
-<script src="/shell.js?v=7"></script>
-<script src="/pocket.js?v=3"></script>
+<script src="/shell.js?v=8"></script>
+<script src="/pocket.js?v=4"></script>
 </body>
 </html>

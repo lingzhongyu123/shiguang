@@ -15,7 +15,7 @@ var state = {
   moods: {}, calMonth: "", calEntryCounts: {}, selectedDate: "", selectedMonth: "",
   abstinence: { active: null, currentDays: 0, bestDays: 0, totalRelapses: 0, history: [] },
   quickNotes: [], highlights: [],
-  futureLetters: [], chapters: [], parallelMoments: null,
+  futureLetters: [], chapters: [], parallelMoments: null, almanac: null,
   entriesPageSize: 60, entriesLoadedCount: 0, hasMoreEntries: false
 };
 var _streakPanel = ""; // "" | "start" | "reset"
@@ -209,12 +209,16 @@ function showLogin() {
   if (typeof syncWriterSubmitState === "function") syncWriterSubmitState(false);
   if ($("sourceSheet") && $("sourceSheet").open) $("sourceSheet").close();
   if ($("storyDirectory") && $("storyDirectory").open) $("storyDirectory").close();
+  if (typeof cancelTabGesture === "function") cancelTabGesture();
   if (typeof setPureScenery === "function") setPureScenery(false);
   if (typeof setFocusWriter === "function") setFocusWriter(false);
   if (typeof setOfflineMode === "function") setOfflineMode(false);
   if (typeof showPrivacyCurtain === "function") showPrivacyCurtain(false);
   if (typeof closeAppearanceDialog === "function") closeAppearanceDialog();
   if (typeof closeCardActionSheet === "function") closeCardActionSheet();
+  if (typeof resetAlmanacSession === "function") resetAlmanacSession();
+  else if (typeof closeAlmanacDeck === "function") closeAlmanacDeck(true);
+  if (_chatSidebarOpen) setChatSidebarOpen(false);
   _authenticated = false;
   if (typeof showJournalView === "function") showJournalView();
   if (typeof closeAppMenu === "function") closeAppMenu();
@@ -443,6 +447,7 @@ function applyBootstrap(data, reqLimit) {
   if (Array.isArray(data.futureLetters)) state.futureLetters = data.futureLetters;
   if (Array.isArray(data.chapters)) state.chapters = data.chapters;
   if (data.parallelMoments) state.parallelMoments = data.parallelMoments;
+  if (data.almanac) state.almanac = data.almanac;
   if (Array.isArray(data.chats)) {
     _chatThreads = data.chats;
     renderChatThreadSelect();
@@ -460,6 +465,7 @@ function applyBootstrap(data, reqLimit) {
   if (typeof renderHighlights === "function") renderHighlights();
   if (typeof renderParallelMoments === "function") renderParallelMoments();
   if (typeof renderFutureLettersUI === "function") renderFutureLettersUI();
+  if (typeof renderAlmanacEntryPoints === "function") renderAlmanacEntryPoints();
 
   if (_scopeEntries && !_filterLoading) {
     loadTimelineScope(state.selectedDate ? "date" : "month", state.selectedDate || state.selectedMonth, true);
@@ -599,6 +605,8 @@ function switchPane(name, fromNav) {
   if (prevPane && prevPane !== name && typeof rememberPaneScroll === "function") {
     rememberPaneScroll(prevPane);
   }
+  if (typeof cancelTabGesture === "function") cancelTabGesture();
+  if (_chatSidebarOpen && name !== "chat") setChatSidebarOpen(false);
   if (typeof setPureScenery === "function") setPureScenery(false);
   if (typeof setFocusWriter === "function") setFocusWriter(false);
   setReadingMode(false);
@@ -1665,6 +1673,9 @@ function stepTimeline(direction) {
 }
 
 function setReadingMode(enabled) {
+  if (typeof cancelReaderFlipTimer === "function") cancelReaderFlipTimer();
+  if (typeof cancelReaderGesture === "function") cancelReaderGesture();
+  if (typeof cancelTabGesture === "function") cancelTabGesture();
   if (enabled === _readingMode) return;
   if (enabled && _editingEntry !== null) { toast("请先保存或取消正文编辑"); return; }
   _readingMode = enabled;
@@ -1717,20 +1728,6 @@ function bindTimelineTools() {
     if (!_readingMode && typeof openReaderWithFlip === "function") openReaderWithFlip(_selectedEntryId, null);
     else setReadingMode(!_readingMode);
   };
-  var reader = $("tlReaderWrap");
-  if (!reader) return;
-  var start = null;
-  reader.addEventListener("touchstart", function (e) {
-    start = _readingMode && _editingEntry === null && e.touches.length === 1 &&
-      !e.target.closest("button, a, textarea, input, summary") ? e.touches[0] : null;
-  }, { passive: true });
-  reader.addEventListener("touchend", function (e) {
-    if (!start || !_readingMode) return;
-    var dx = e.changedTouches[0].clientX - start.clientX;
-    var dy = e.changedTouches[0].clientY - start.clientY;
-    start = null;
-    if (Math.abs(dx) > 65 && Math.abs(dx) > Math.abs(dy) * 1.5) stepTimeline(dx < 0 ? 1 : -1);
-  }, { passive: true });
 }
 
 if (document.addEventListener) {
@@ -4024,6 +4021,7 @@ window.__sgIncomingShare = function (text) {
 window.__sgHandleBack = function () {
   if (typeof closePrivacyCurtain === "function" && closePrivacyCurtain()) return true;
   if ($("sourceSheet") && $("sourceSheet").open) { $("sourceSheet").close(); return true; }
+  if (typeof closeAlmanacDeck === "function" && closeAlmanacDeck(false)) return true;
   if ($("storyDirectory") && $("storyDirectory").open) { $("storyDirectory").close(); return true; }
   if ($("writerModes") && $("writerModes").open) { $("writerModes").close(); return true; }
   if (typeof closeCardActionSheet === "function" && closeCardActionSheet()) return true;

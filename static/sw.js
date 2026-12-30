@@ -1,5 +1,5 @@
 /* 拾光 PWA 离线外壳 Service Worker：仅缓存静态壳与已访问风景图，绝不缓存 /api/* 隐私响应。 */
-const SHELL_CACHE = "shiguang-shell-v2";
+const SHELL_CACHE = "shiguang-shell-v4";
 const SCENERY_CACHE = "shiguang-scenery-v1";
 const CORE_ASSETS = [
   "/manifest.webmanifest",

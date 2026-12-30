@@ -108,6 +108,7 @@ def to_json(data):
         "highlights": data.get("highlights", []),
         "futureLetters": data.get("futureLetters", []),
         "chapters": data.get("chapters", []),
+        "almanac": data.get("almanac"),
         "entries": data["rows"],
         "unfinishedJobs": data.get("unfinishedJobs", []),
     }, ensure_ascii=False, indent=2)

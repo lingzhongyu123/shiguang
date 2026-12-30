@@ -111,7 +111,7 @@ function initPullToRefresh() {
     if ((window.scrollY || 0) > 2) return false;
     var pane = document.body && document.body.dataset ? document.body.dataset.pane : "";
     if (pane !== "record" && pane !== "log") return false;
-    if (document.body.classList.contains("writing-open") || document.body.classList.contains("reading-open")) return false;
+    if (document.body.classList.contains("writing-open") || document.body.classList.contains("reading-open") || document.body.classList.contains("almanac-open")) return false;
     if (target && target.closest && target.closest(".tl-track, .mrail-track, .story-track, .reflect-subtabs, dialog[open], textarea, input")) return false;
     return true;
   }

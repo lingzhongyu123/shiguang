@@ -33,6 +33,7 @@ function updateAppShell(name) {
 function setFocusWriter(enabled) {
   var body = document.body;
   if (body.classList.contains("writing-open") === enabled) return false;
+  if (enabled && typeof cancelTabGesture === "function") cancelTabGesture();
   if (enabled && typeof setPureScenery === "function") setPureScenery(false);
   var field = $("inRaw");
   var toggle = $("btnWriteFocus");
@@ -144,6 +145,7 @@ function sizeWriter() {
   });
   document.addEventListener("keydown", function (e) {
     if (e.key !== "Escape" || menu.open || document.querySelector("dialog[open]")) return;
+    if (typeof _privacyCurtainOpen !== "undefined" && _privacyCurtainOpen) return;
     if (setFocusWriter(false)) { e.preventDefault(); return; }
     if (!_readingMode && setLogPanel(null)) {
       e.preventDefault();

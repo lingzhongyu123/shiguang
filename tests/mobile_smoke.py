@@ -43,7 +43,44 @@ def seed(svc):
     svc.sqlite_conn.commit()
     reply = {"threads": [{"title": "跑步这件事，什么算是坚持？", "points": points,
                           "insight": "起初你在意能否坚持，后来似乎更在意每次出门时的感受。"}]}
-    patch.object(llm, "call_glm", return_value=json.dumps(reply, ensure_ascii=False)).start()
+    almanac_reply = {
+        "headline": "从在意能不能坚持，到把清晨留给自己",
+        "cards": [
+            {
+                "kind": "loop",
+                "kicker": "反复出现的循环",
+                "title": "总想先准备充分再开始",
+                "body": "以前总想买齐装备、等一段完整空闲再出门，反而让第一步变得沉重。",
+                "steps": ["想要开始", "等装备与空闲", "迟迟未出门"],
+                "accent": "snow",
+                "refs": [{"id": points[0]["id"], "quote": points[0]["quote"]}],
+            },
+            {
+                "kind": "prediction",
+                "kicker": "没发生的担忧",
+                "title": "不盯配速反而跑得更久",
+                "body": "原以为不给自己设严格目标就会松懈，结果放慢脚步后，傍晚的风和清晨的小路都成了继续出门的理由。",
+                "before": "担心不看配速就难以坚持",
+                "after": "在湖边和山路找到了自己的节奏",
+                "accent": "lake",
+                "refs": [{"id": points[1]["id"], "quote": points[1]["quote"]}],
+            },
+            {
+                "kind": "milestone",
+                "kicker": "悄悄完成的第一次",
+                "title": "起床后没有急着看手机",
+                "body": "换上跑鞋就出门，在山间树下走走也觉得很好——这是节奏真正属于自己的时刻。",
+                "accent": "forest",
+                "refs": [{"id": points[2]["id"], "quote": points[2]["quote"]}],
+            },
+        ],
+    }
+    def fake_glm(prompt, *args, **kwargs):
+        sys_p = kwargs.get("system_prompt") or ""
+        if "成长年鉴" in sys_p:
+            return json.dumps(almanac_reply, ensure_ascii=False)
+        return json.dumps(reply, ensure_ascii=False)
+    patch.object(llm, "call_glm", side_effect=fake_glm).start()
 
 
 def check(page, client, output):
@@ -244,6 +281,60 @@ def check(page, client, output):
     assert page.locator("#tlReader .journal-text").is_visible()
     page.wait_for_selector("#toast.show", state="hidden")
     capture("read")
+    # Native physics gesture 1: live drag right inside reader peeks prev entry (#2) & turns page smoothly
+    page.evaluate("""() => {
+      const box = $("logList");
+      const target = $("tlReader").querySelector(".journal-text");
+      function fire(type, x, y) {
+        const touch = new Touch({ identifier: 1, target, clientX: x, clientY: y, pageX: x, pageY: y });
+        const ev = new TouchEvent(type, {
+          touches: type === "touchend" ? [] : [touch],
+          targetTouches: type === "touchend" ? [] : [touch],
+          changedTouches: [touch], bubbles: true, cancelable: true
+        });
+        target.dispatchEvent(ev);
+      }
+      fire("touchstart", 110, 360);
+      fire("touchmove", 150, 362);
+      fire("touchmove", 225, 364);
+    }""")
+    page.wait_for_selector("#readerEdgePeek:not([hidden]).is-ready")
+    assert page.locator("#tlReaderWrap").bounding_box()["x"] > 60
+    capture("gesture-reader-peek")
+    page.evaluate("""() => {
+      const target = $("tlReader").querySelector(".journal-text");
+      const touch = new Touch({ identifier: 1, target, clientX: 245, clientY: 364, pageX: 245, pageY: 364 });
+      target.dispatchEvent(new TouchEvent("touchend", { touches: [], targetTouches: [], changedTouches: [touch], bubbles: true, cancelable: true }));
+    }""")
+    page.wait_for_selector('#tlReader[data-eid="2"]')
+    # Native physics gesture 2: left-edge drag scales down reader revealing timeline behind, then dismisses
+    page.evaluate("""() => {
+      const target = $("tlReader").querySelector(".journal-text");
+      function fire(type, x, y) {
+        const touch = new Touch({ identifier: 2, target, clientX: x, clientY: y, pageX: x, pageY: y });
+        target.dispatchEvent(new TouchEvent(type, {
+          touches: type === "touchend" ? [] : [touch],
+          targetTouches: type === "touchend" ? [] : [touch],
+          changedTouches: [touch], bubbles: true, cancelable: true
+        }));
+      }
+      fire("touchstart", 12, 340);
+      fire("touchmove", 55, 344);
+      fire("touchmove", 165, 352);
+    }""")
+    page.wait_for_selector("#logList.is-dismissing")
+    assert "松手返回" in page.inner_text("#readerDismissPill")
+    capture("gesture-reader-dismiss")
+    page.evaluate("""() => {
+      const target = $("tlReader").querySelector(".journal-text");
+      const touch = new Touch({ identifier: 2, target, clientX: 185, clientY: 356, pageX: 185, pageY: 356 });
+      target.dispatchEvent(new TouchEvent("touchend", { touches: [], targetTouches: [], changedTouches: [touch], bubbles: true, cancelable: true }));
+    }""")
+    page.wait_for_selector("#logList:not(.is-reading)")
+    # Re-enter entry 1 reader for remaining checks
+    click('[data-tl-select="1"]')
+    click('[data-open-reader="1"]')
+    page.wait_for_selector("#logList.is-reading")
     click('.reader-quick-copy [data-copy-title]')
     assert page.evaluate("window.lastCopy") == JOURNALS[0][1]
     click('.reader-quick-copy [data-copy]')
@@ -346,7 +437,43 @@ def check(page, client, output):
     page.keyboard.press("Escape")
     page.wait_for_selector("#storyDirectory", state="hidden")
     click("#btnJournalView")
-    click("#navTabs [data-pane=chat]")
+    # Growth Almanac instant deck: open -> generate persisted story cards -> verify quote -> back
+    click("#btnAlmanacView")
+    page.wait_for_selector("#almanacDeck:not([hidden])")
+    assert "1 / " in page.inner_text("#almanacCounter")
+    click("#btnAlmanacGenerateCover")
+    page.wait_for_selector(".almanac-steps")
+    page.wait_for_selector("#toast.show", state="hidden")
+    capture("almanac-card")
+    # Tap verified quote inside Almanac -> opens sourceSheet with "返回成长年鉴"
+    page.locator("#almanacTrack .almanac-quote-btn").first.click()
+    page.wait_for_selector("#sourceSheet[open] mark")
+    assert page.inner_text("#sourceReturn") == "返回成长年鉴"
+    assert page.evaluate("window.__sgHandleBack()")
+    page.wait_for_selector("#sourceSheet", state="hidden")
+    # Jump to cover card and capture
+    page.click('[data-almanac-bar="0"]')
+    page.wait_for_timeout(320)
+    capture("almanac-cover")
+    assert page.evaluate("window.__sgHandleBack()")
+    page.wait_for_selector("#almanacDeck", state="hidden")
+    # Native physics gesture 3: swipe across main panes (log -> chat) moves #navIndicator & switches tab
+    page.evaluate("""() => {
+      const target = $("pane-log").querySelector("#journalViews");
+      function fire(type, x, y) {
+        const touch = new Touch({ identifier: 3, target, clientX: x, clientY: y, pageX: x, pageY: y });
+        target.dispatchEvent(new TouchEvent(type, {
+          touches: type === "touchend" ? [] : [touch],
+          targetTouches: type === "touchend" ? [] : [touch],
+          changedTouches: [touch], bubbles: true, cancelable: true
+        }));
+      }
+      fire("touchstart", 310, 120);
+      fire("touchmove", 250, 122);
+      fire("touchmove", 180, 124);
+      fire("touchend", 175, 124);
+    }""")
+    page.wait_for_selector('body[data-pane="chat"]')
     capture("chat")
     click("#askChips [data-icon=compass]")
     assert "专注" in page.input_value("#askQuestion")

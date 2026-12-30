@@ -1750,6 +1750,14 @@ def get_bootstrap(response: Response, limit: int = 60, month: str = "", previous
             cur.execute("SELECT * FROM life_chapters ORDER BY start_date ASC, id ASC")
             chapters = [db.chapter_to_dict(r) for r in cur.fetchall()]
         parallel_moments = insights.build_parallel_moments(conn)
+        almanac = insights.build_almanac_payload(
+            conn,
+            prefetched={
+                "mood_items": mood_items,
+                "chapters": chapters,
+                "highlights": highlights,
+            },
+        )
         with conn.cursor() as cur:
             cur.execute(
                 """SELECT id, date, LEFT(BTRIM(polished), 800),
@@ -1799,6 +1807,7 @@ def get_bootstrap(response: Response, limit: int = 60, month: str = "", previous
         "futureLetters": future_letters,
         "chapters": chapters,
         "parallelMoments": parallel_moments,
+        "almanac": almanac,
         "jobs": jobs,
         "chats": chats,
         "revisit": revisit,
@@ -2757,6 +2766,13 @@ def _export_data(*, for_backup=False):
             cur.execute("SELECT id,raw,mode,date,created_at FROM jobs WHERE status IN ('queued','running','failed') AND target_entry_id IS NULL")
             unfinished = [dict(r) for r in cur.fetchall()]
             rows = _entries_with_events(conn, limit=None, for_backup=for_backup)  # 备份必须全量,不截断
+        saved_almanac = insights._read_saved_almanac(conn)
+        almanac_out = None
+        if saved_almanac and saved_almanac.get("generatedAt"):
+            snap = insights._almanac_entry_snapshot(conn)
+            valid_cards = insights._sanitize_almanac_cards(saved_almanac.get("cards"), snap.live_sources, limit=6)
+            if valid_cards and snap.total_entries > 0:
+                almanac_out = {**saved_almanac, "cards": valid_cards}
         return {
             "now": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             "profile": db.archive_sections(conn),
@@ -2767,6 +2783,7 @@ def _export_data(*, for_backup=False):
             "highlights": highlights,
             "futureLetters": future_letters,
             "chapters": chapters,
+            "almanac": almanac_out,
             "rows": rows,
             "unfinishedJobs": unfinished,
         }
@@ -2829,7 +2846,7 @@ async def import_backup(request: Request, tasks: BackgroundTasks):
         raise HTTPException(status_code=400, detail="JSON 解析失败")
     if not isinstance(d, dict) or "entries" not in d or "profile" not in d:
         raise HTTPException(status_code=400, detail="不是有效的拾光备份格式")
-    n_entries = n_pending = n_todos = n_moods = n_abst = n_chapters = 0
+    n_entries = n_pending = n_todos = n_moods = n_abst = n_chapters = n_almanac = 0
     entry_map = {}
     entry_dates = {}
     pending_ref_remaps = []
@@ -3103,10 +3120,94 @@ async def import_backup(request: Request, tasks: BackgroundTasks):
                     (str(fl.get("title") or "写给未来的信")[:120], str(fl["content"])[:12000],
                      entry_map.get(fl.get("sourceEntryId")), fl["openDate"], str(fl.get("openedAt") or "")),
                 )
+            raw_almanac = d.get("almanac")
+            if isinstance(raw_almanac, dict) and isinstance(raw_almanac.get("cards"), list):
+                remapped_cards = []
+                for card in raw_almanac["cards"]:
+                    if not isinstance(card, dict) or not isinstance(card.get("refs"), list):
+                        continue
+                    new_refs = []
+                    for ref in card["refs"]:
+                        if not isinstance(ref, dict):
+                            continue
+                        old_id = ref.get("id")
+                        if type(old_id) is not int or old_id not in entry_map:
+                            continue
+                        mapped_id = entry_map[old_id]
+                        new_refs.append({
+                            **ref,
+                            "id": mapped_id,
+                            "date": entry_dates.get(mapped_id) or (ref.get("date") if isinstance(ref.get("date"), str) else ""),
+                        })
+                    if new_refs:
+                        remapped_cards.append({**card, "refs": new_refs})
+                snap = insights._almanac_entry_snapshot(conn)
+                valid_cards = insights._sanitize_almanac_cards(remapped_cards, snap.live_sources, limit=6)
+                if valid_cards and snap.total_entries > 0:
+                    raw_hl = raw_almanac.get("headline")
+                    headline = raw_hl.strip()[:48] if isinstance(raw_hl, str) else ""
+                    if not headline:
+                        headline = valid_cards[0]["title"]
+                    raw_gen_at = raw_almanac.get("generatedAt")
+                    gen_at = raw_gen_at.strip()[:32] if isinstance(raw_gen_at, str) else ""
+                    if not gen_at:
+                        gen_at = datetime.now(dates.SHANGHAI).strftime("%Y-%m-%d %H:%M:%S")
+                    raw_count = raw_almanac.get("entryCount")
+                    raw_latest = raw_almanac.get("latestEntryDate")
+                    raw_ref_total = sum(
+                        len(c["refs"])
+                        for c in raw_almanac["cards"]
+                        if isinstance(c, dict) and isinstance(c.get("refs"), list)
+                    )
+                    valid_ref_total = sum(len(c["refs"]) for c in valid_cards)
+                    faithful = (
+                        len(valid_cards) == len(raw_almanac["cards"])
+                        and valid_ref_total == raw_ref_total
+                        and (raw_count is None or (type(raw_count) is int and raw_count == snap.total_entries))
+                        and (not raw_latest or (isinstance(raw_latest, str) and raw_latest[:10] == snap.latest_date))
+                    )
+                    if faithful:
+                        entry_count = snap.total_entries
+                        latest_date = snap.latest_date
+                        fingerprint = snap.fingerprint
+                    else:
+                        entry_count = raw_count if type(raw_count) is int and raw_count >= 0 else 0
+                        latest_date = raw_latest[:10] if isinstance(raw_latest, str) else ""
+                        fingerprint = ""
+                    existing_alm = insights._read_saved_almanac(conn, for_update=True)
+                    if not existing_alm or not existing_alm.get("generatedAt") or gen_at >= existing_alm["generatedAt"]:
+                        same = (
+                            existing_alm
+                            and existing_alm.get("generatedAt") == gen_at
+                            and existing_alm.get("headline") == headline
+                            and existing_alm.get("cards") == valid_cards
+                            and (existing_alm.get("sourceFingerprint") or "") == fingerprint
+                        )
+                        if not same:
+                            cur.execute(
+                                """INSERT INTO growth_almanac(id, headline, cards_json, entry_count, latest_entry_date, source_fingerprint, generated_at)
+                                   VALUES(1, %s, %s, %s, %s, %s, %s)
+                                   ON CONFLICT(id) DO UPDATE SET
+                                     headline=excluded.headline,
+                                     cards_json=excluded.cards_json,
+                                     entry_count=excluded.entry_count,
+                                     latest_entry_date=excluded.latest_entry_date,
+                                     source_fingerprint=excluded.source_fingerprint,
+                                     generated_at=excluded.generated_at""",
+                                (
+                                    headline,
+                                    json.dumps(valid_cards, ensure_ascii=False),
+                                    entry_count,
+                                    latest_date,
+                                    fingerprint,
+                                    gen_at,
+                                ),
+                            )
+                            n_almanac = 1
     if (n_entries or prof.get("items")) and db.vector_ok() and config.ZHIPU_API_KEY:
         tasks.add_task(_backfill_embeddings, 60)
     return {"entries": n_entries, "pending": n_pending, "todos": n_todos, "moods": n_moods,
-            "abstinence": n_abst, "chapters": n_chapters}
+            "abstinence": n_abst, "chapters": n_chapters, "almanac": n_almanac}
 
 
 class QuickNoteCreate(BaseModel):

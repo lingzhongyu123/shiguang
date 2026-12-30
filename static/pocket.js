@@ -150,7 +150,8 @@
       clearSource();
       var request = sourceRequest = { ctrl: typeof AbortController === "function" ? new AbortController() : null };
       var from = { chat:"对话", mem:"记忆", profile:"画像", record:"记录", log:"日志" }[document.body.dataset.pane];
-      if (document.body.dataset.pane === "log" && reflectionRequest) from = reflectionRequest.entryId ? "后来呢" : "思想演变";
+      if (typeof _almanacOpen !== "undefined" && _almanacOpen) from = "成长年鉴";
+      else if (document.body.dataset.pane === "log" && reflectionRequest) from = reflectionRequest.entryId ? "后来呢" : "思想演变";
       else if (_readingMode) from = "阅读";
       else if (!$("searchCard").hidden) from = "搜索";
       $("sourceReturn").querySelector("span").textContent = "返回" + (from || "");
@@ -165,6 +166,7 @@
           $("sourceTimeline").disabled = false;
           $("sourceTimeline").onclick = function () {
             if (_editingEntry !== null) { source.close(); toast("请先保存或取消正在编辑的正文"); return; }
+            if (typeof closeAlmanacDeck === "function") closeAlmanacDeck(true);
             source.close();
             openEntryById(entry.id);
           };

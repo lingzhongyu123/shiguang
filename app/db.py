@@ -171,6 +171,15 @@ CREATE TABLE IF NOT EXISTS life_chapters (
   created_at TEXT DEFAULT (to_char(now() AT TIME ZONE 'Asia/Shanghai', 'YYYY-MM-DD HH24:MI:SS')),
   updated_at TEXT DEFAULT (to_char(now() AT TIME ZONE 'Asia/Shanghai', 'YYYY-MM-DD HH24:MI:SS'))
 );
+CREATE TABLE IF NOT EXISTS growth_almanac (
+  id INTEGER PRIMARY KEY,
+  headline TEXT DEFAULT '',
+  cards_json TEXT DEFAULT '[]',
+  entry_count INTEGER NOT NULL DEFAULT 0,
+  latest_entry_date TEXT DEFAULT '',
+  source_fingerprint TEXT DEFAULT '',
+  generated_at TEXT DEFAULT ''
+);
 """
 
 VECTOR_SCHEMA = """
@@ -227,6 +236,8 @@ MIGRATIONS = [
     "CREATE INDEX IF NOT EXISTS idx_highlights_id ON highlights(id DESC)",
     "CREATE INDEX IF NOT EXISTS idx_future_letters_open ON future_letters(open_date ASC, id DESC)",
     "CREATE INDEX IF NOT EXISTS idx_life_chapters_start ON life_chapters(start_date ASC, id ASC)",
+    "CREATE TABLE IF NOT EXISTS growth_almanac (id INTEGER PRIMARY KEY, headline TEXT DEFAULT '', cards_json TEXT DEFAULT '[]', entry_count INTEGER NOT NULL DEFAULT 0, latest_entry_date TEXT DEFAULT '', source_fingerprint TEXT DEFAULT '', generated_at TEXT DEFAULT '')",
+    "ALTER TABLE growth_almanac ADD COLUMN IF NOT EXISTS source_fingerprint TEXT DEFAULT ''",
 ]
 
 _POOL_LOCK = threading.Lock()
@@ -557,6 +568,27 @@ def chapter_to_dict(row):
         "openQuestions": _jlist("open_questions_json"),
         "createdAt": row.get("created_at") or "",
         "updatedAt": row.get("updated_at") or "",
+    }
+
+
+def almanac_row_to_dict(row):
+    if not row:
+        return None
+    row = dict(row)
+    try:
+        cards = json.loads(row.get("cards_json") or "[]")
+        if not isinstance(cards, list):
+            cards = []
+    except Exception:
+        cards = []
+    raw_hl = row.get("headline")
+    return {
+        "headline": raw_hl if isinstance(raw_hl, str) else "",
+        "cards": cards,
+        "entryCount": int(row.get("entry_count") or 0),
+        "latestEntryDate": row.get("latest_entry_date") or "",
+        "sourceFingerprint": row.get("source_fingerprint") or "",
+        "generatedAt": row.get("generated_at") or "",
     }
 
 

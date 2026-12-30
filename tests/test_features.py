@@ -357,6 +357,15 @@ def _make_sqlite_db():
       created_at TEXT DEFAULT (strftime('%Y-%m-%d %H:%M:%S', 'now', '+8 hours')),
       updated_at TEXT DEFAULT (strftime('%Y-%m-%d %H:%M:%S', 'now', '+8 hours'))
     );
+    CREATE TABLE growth_almanac (
+      id INTEGER PRIMARY KEY,
+      headline TEXT DEFAULT '',
+      cards_json TEXT DEFAULT '[]',
+      entry_count INTEGER NOT NULL DEFAULT 0,
+      latest_entry_date TEXT DEFAULT '',
+      source_fingerprint TEXT DEFAULT '',
+      generated_at TEXT DEFAULT ''
+    );
     """)
     return conn
 
@@ -2324,6 +2333,382 @@ class EndpointFeatureTests(unittest.TestCase):
         scenery_dir = Path(__file__).resolve().parents[1] / "static" / "scenery"
         for slug in scenery_meta.ALL_SCENERIES:
             self.assertTrue((scenery_dir / f"{slug}.webp").exists(), f"Missing {slug}.webp")
+
+    def test_growth_almanac_persistence_verification_bootstrap_and_staleness(self):
+        # Unauthenticated requests must be rejected
+        self.assertEqual(self.anon_client.get("/api/almanac").status_code, 401)
+        self.assertEqual(self.anon_client.post("/api/almanac/generate").status_code, 401)
+
+        e1 = self._insert_entry("2026-09-01", "总觉得一焦虑就列十个计划，最后还是做不完。", "# 九月\n总觉得一焦虑就列十个计划，最后还是做不完。")
+        e2 = self._insert_entry("2026-10-12", "鼓起勇气发了邮件，老师第二天就回复并约了面谈。", "# 十月\n鼓起勇气发了邮件，老师第二天就回复并约了面谈。")
+        self.sqlite_conn.execute("INSERT INTO daily_moods(date, mood) VALUES('2026-09-01', '烦躁'), ('2026-10-12', '愉快')")
+        self.sqlite_conn.execute("INSERT INTO highlights(entry_id, entry_date, quote, note) VALUES(?, '2026-10-12', '鼓起勇气发了邮件，老师第二天就回复并约了面谈。', '勇敢第一步')", (e2,))
+        self.sqlite_conn.commit()
+
+        # Before generation: instant stats + highlights, generated=False
+        init = self.client.get("/api/almanac")
+        self.assertEqual(init.status_code, 200)
+        d0 = init.json()
+        self.assertFalse(d0["generated"])
+        self.assertEqual(d0["stats"]["totalEntries"], 2)
+        self.assertEqual(d0["stats"]["spanDays"], 42)
+        self.assertEqual(len(d0["recentHighlights"]), 1)
+
+        # Generate: keeps verified cards, drops card with fabricated quote
+        mock_reply = {
+            "headline": "从反复焦虑计划，到用一次真实迈步破局",
+            "cards": [
+                {
+                    "kind": "loop",
+                    "kicker": "反复出现的循环",
+                    "title": "越焦虑越想列满计划",
+                    "body": "每次感到不确定时，你习惯先用庞大的计划表安抚自己，反而耗光了起步的力气。",
+                    "steps": ["感到焦虑", "列出十个计划", "精力透支"],
+                    "accent": "snow",
+                    "refs": [{"id": e1, "quote": "总觉得一焦虑就列十个计划，最后还是做不完。"}],
+                },
+                {
+                    "kind": "prediction",
+                    "kicker": "没发生的担忧",
+                    "title": "现实比预想的温和许多",
+                    "body": "你曾经拖延联系老师，但真正发出邮件后，第二天就收到了善意回应。",
+                    "before": "害怕发邮件石沉大海",
+                    "after": "老师第二天回复并约了面谈",
+                    "accent": "lake",
+                    "refs": [{"id": e2, "quote": "鼓起勇气发了邮件，老师第二天就回复并约了面谈。"}],
+                },
+                {
+                    "kind": "milestone",
+                    "kicker": "编造卡",
+                    "title": "不应该保留的假卡片",
+                    "body": "引用是编造的，必须被严格过滤掉。",
+                    "refs": [{"id": e2, "quote": "这是一句完全不存在的伪造原文"}],
+                },
+            ],
+        }
+        with patch.object(llm, "call_glm", return_value=json.dumps(mock_reply, ensure_ascii=False)) as mocked:
+            gen = self.client.post("/api/almanac/generate")
+            self.assertEqual(gen.status_code, 200)
+            self.assertEqual(mocked.call_count, 1)
+        d1 = gen.json()
+        self.assertTrue(d1["generated"])
+        self.assertFalse(d1["stale"])
+        self.assertEqual(d1["headline"], "从反复焦虑计划，到用一次真实迈步破局")
+        self.assertEqual(len(d1["cards"]), 2)
+        self.assertEqual(d1["cards"][0]["steps"], ["感到焦虑", "列出十个计划", "精力透支"])
+        self.assertEqual(d1["cards"][1]["after"], "老师第二天回复并约了面谈")
+
+        # Subsequent bootstrap & GET /api/almanac return persisted deck with 0 LLM calls
+        with patch.object(llm, "call_glm") as should_not_call:
+            boot = self.client.get("/api/bootstrap").json()
+            self.assertTrue(boot["almanac"]["generated"])
+            self.assertEqual(len(boot["almanac"]["cards"]), 2)
+            self.assertFalse(boot["almanac"]["stale"])
+            should_not_call.assert_not_called()
+
+        # Adding a new entry marks almanac stale with newEntriesSince=1
+        self._insert_entry("2026-11-01", "今天继续推进实验。", "# 十一月\n今天继续推进实验。")
+        d2 = self.client.get("/api/almanac").json()
+        self.assertTrue(d2["generated"])
+        self.assertTrue(d2["stale"])
+        self.assertEqual(d2["newEntriesSince"], 1)
+
+    def test_growth_almanac_prunes_edited_deleted_and_ghost_quotes(self):
+        e1 = self._insert_entry("2026-09-01", "我想退组，压力太大了。", "# 九月\n我想退组，压力太大了。")
+        e2 = self._insert_entry("2026-10-12", "和导师谈完轻松多了。", "# 十月\n和导师谈完轻松多了。")
+        reply = {
+            "headline": "从动摇到松一口气",
+            "cards": [
+                {
+                    "kind": "loop", "title": "动摇的瞬间", "body": "高压力下曾想过退组。",
+                    "refs": [{"id": e1, "quote": "我想退组，压力太大了。"}],
+                },
+                {
+                    "kind": "milestone", "title": "面谈后的松弛", "body": "沟通后压力明显缓解。",
+                    "refs": [{"id": e2, "quote": "和导师谈完轻松多了。"}],
+                },
+            ],
+        }
+        with patch.object(llm, "call_glm", return_value=json.dumps(reply, ensure_ascii=False)):
+            self.assertEqual(self.client.post("/api/almanac/generate").status_code, 200)
+
+        # 1) Editing e1 retracts its quote immediately on /api/almanac and /api/bootstrap, keeping e2 card
+        self.assertEqual(
+            self.client.patch(f"/api/entries/{e1}", json={"polished": "# 九月\n我不想退组，只是今天太累了。"}).status_code,
+            200,
+        )
+        alm = self.client.get("/api/almanac").json()
+        boot_alm = self.client.get("/api/bootstrap").json()["almanac"]
+        for view in (alm, boot_alm):
+            self.assertTrue(view["generated"])
+            self.assertTrue(view["stale"])
+            self.assertEqual(len(view["cards"]), 1)
+            self.assertEqual(view["cards"][0]["refs"][0]["id"], e2)
+
+        # 2) Deleting e2 prunes its card too; deleting e2 + adding earlier e3 still marks stale via fingerprint
+        self.assertEqual(self.client.delete(f"/api/entries/{e2}").status_code, 200)
+        after_del = self.client.get("/api/almanac").json()
+        self.assertFalse(after_del["generated"])
+        self.assertEqual(after_del["cards"], [])
+        self.assertTrue(after_del["stale"])
+
+        # Regenerate with e1 (edited) and e3, then delete e1 and add e4 with earlier date -> same count & latestDate, still stale
+        e3 = self._insert_entry("2026-10-20", "今天思路很清晰。", "# 十月下旬\n今天思路很清晰。")
+        reply2 = {
+            "headline": "重新整理节奏",
+            "cards": [
+                {"kind": "chapter", "title": "清晰的一天", "body": "记录保持推进。",
+                 "refs": [{"id": e3, "quote": "今天思路很清晰。"}]},
+            ],
+        }
+        with patch.object(llm, "call_glm", return_value=json.dumps(reply2, ensure_ascii=False)):
+            g2 = self.client.post("/api/almanac/generate").json()
+        self.assertFalse(g2["stale"])
+        self.assertEqual(self.client.delete(f"/api/entries/{e1}").status_code, 200)
+        self._insert_entry("2026-09-15", "补录一篇九月中的记录。", "# 九月中\n补录一篇九月中的记录。")
+        swapped = self.client.get("/api/almanac").json()
+        self.assertEqual(swapped["stats"]["totalEntries"], 2)
+        self.assertEqual(swapped["stats"]["latestDate"], "2026-10-20")
+        self.assertTrue(swapped["stale"])
+
+        # 3) Deleting all entries leaves no ghost cards and generated=False
+        for row in self.client.get("/api/entries").json():
+            self.assertEqual(self.client.delete(f"/api/entries/{row['id']}").status_code, 200)
+        empty = self.client.get("/api/almanac").json()
+        self.assertEqual(empty["stats"]["totalEntries"], 0)
+        self.assertFalse(empty["generated"])
+        self.assertEqual(empty["cards"], [])
+        self.assertEqual(empty["headline"], "")
+        self.assertEqual(self.client.post("/api/almanac/generate").status_code, 400)
+
+    def test_growth_almanac_filter_alignment_and_malformed_llm_resilience(self):
+        e1 = self._insert_entry("2026-09-01", "总觉得一焦虑就列十个计划。", "# 九月\n总觉得一焦虑就列十个计划。")
+        self._insert_entry("2026-10-12", "稳步推进实验。", "# 十月\n稳步推进实验。")
+        # Empty entry and empty-date entry must be excluded identically by generate and payload stats
+        self.assertEqual(self.client.post("/api/import", json={
+            "profile": {"sections": {}},
+            "entries": [
+                {"id": 901, "date": "2026-10-20", "raw": "", "polished": "", "mode": ""},
+                {"id": 902, "date": "", "raw": "无日期旧日记", "polished": "无日期旧日记", "mode": ""},
+            ],
+        }).status_code, 200)
+
+        base_card = {
+            "kind": "loop", "kicker": "反复出现的循环", "title": "越焦虑越想列满计划",
+            "body": "测试洞察正文", "steps": ["感到焦虑", "列出计划"], "before": "", "after": "",
+            "accent": "snow", "refs": [{"id": e1, "quote": "总觉得一焦虑就列十个计划。"}],
+        }
+
+        # Non-list steps, non-list cards, deep nested JSON -> clean 200/502, never 500
+        with patch.object(llm, "call_glm", return_value=json.dumps({"headline": "脉络", "cards": [{**base_card, "steps": 3}]}, ensure_ascii=False)):
+            r = self.client.post("/api/almanac/generate")
+        self.assertEqual(r.status_code, 200)
+        d = r.json()
+        self.assertFalse(d["stale"])
+        self.assertEqual(d["newEntriesSince"], 0)
+        self.assertEqual(d["stats"]["totalEntries"], 2)
+        self.assertEqual(d["stats"]["firstDate"], "2026-09-01")
+        self.assertEqual(d["stats"]["latestDate"], "2026-10-12")
+        self.assertEqual(d["stats"]["spanDays"], 42)
+        self.assertEqual(d["cards"][0]["steps"], [])
+
+        with patch.object(llm, "call_glm", return_value=json.dumps({"headline": "脉络", "cards": 123})):
+            self.assertEqual(self.client.post("/api/almanac/generate").status_code, 502)
+
+        with patch.object(llm, "call_glm", return_value='{"a":' * 5000 + '1' + '}' * 5000):
+            self.assertEqual(self.client.post("/api/almanac/generate").status_code, 502)
+
+        # Markdown-fenced JSON succeeds
+        fenced = "```json\n" + json.dumps({"headline": "围栏解析成功", "cards": [base_card]}, ensure_ascii=False) + "\n```"
+        with patch.object(llm, "call_glm", return_value=fenced):
+            rf = self.client.post("/api/almanac/generate")
+        self.assertEqual(rf.status_code, 200)
+        self.assertEqual(rf.json()["headline"], "围栏解析成功")
+
+        # Corrupt field types dropped or normalized; duplicate cards deduplicated
+        corrupt = {
+            "headline": {"zh": "对象标题"},
+            "cards": [
+                {**base_card, "title": ["列表标题"], "body": {"text": "对象正文"}},
+                {**base_card, "kicker": "   ", "title": "保留卡一", "steps": "焦虑→列计划", "before": True, "after": ["之后"]},
+                {**base_card, "title": "保留卡一", "steps": [None, "重复应去重"]},
+                {**base_card, "title": "保留卡二", "steps": [None, "真正步骤"]},
+                {**base_card, "title": "保留卡三", "steps": {"step1": "焦虑"}},
+            ],
+        }
+        with patch.object(llm, "call_glm", return_value=json.dumps(corrupt, ensure_ascii=False)):
+            rc = self.client.post("/api/almanac/generate")
+        self.assertEqual(rc.status_code, 200)
+        cd = rc.json()
+        self.assertEqual(cd["headline"], "保留卡一")
+        self.assertEqual([c["title"] for c in cd["cards"]], ["保留卡一", "保留卡二", "保留卡三"])
+        self.assertEqual(cd["cards"][0]["kicker"], "反复出现的循环")
+        self.assertEqual(cd["cards"][0]["steps"], [])
+        self.assertEqual(cd["cards"][0]["before"], "")
+        self.assertEqual(cd["cards"][0]["after"], "")
+        self.assertEqual(cd["cards"][1]["steps"], ["真正步骤"])
+        self.assertEqual(cd["cards"][2]["steps"], [])
+
+    def test_growth_almanac_toctou_and_concurrent_generation_guards(self):
+        import threading
+
+        e1 = self._insert_entry("2026-09-01", "我想退组，受不了了。", "# 九月\n我想退组，受不了了。")
+        self._insert_entry("2026-10-12", "继续推进实验。", "# 十月\n继续推进实验。")
+        card_e1 = {
+            "kind": "loop", "title": "压力高点", "body": "高压力时产生退意。",
+            "refs": [{"id": e1, "quote": "我想退组，受不了了。"}],
+        }
+
+        # Edit during LLM call -> HTTP 409, nothing persisted
+        def edit_in_flight(*_a, **_kw):
+            self.assertEqual(
+                self.client.patch(f"/api/entries/{e1}", json={"polished": "# 九月\n我不想退组，只是太累了。"}).status_code,
+                200,
+            )
+            return json.dumps({"headline": "过时编撰", "cards": [card_e1]}, ensure_ascii=False)
+
+        with patch.object(llm, "call_glm", side_effect=edit_in_flight):
+            r_edit = self.client.post("/api/almanac/generate")
+        self.assertEqual(r_edit.status_code, 409)
+        self.assertFalse(self.client.get("/api/almanac").json()["generated"])
+
+        # Delete during LLM call -> HTTP 409, nothing persisted
+        e_del = self._insert_entry("2026-10-15", "马上要删掉的私密内容。", "# 十月中\n马上要删掉的私密内容。")
+        def del_in_flight(*_a, **_kw):
+            self.assertEqual(self.client.delete(f"/api/entries/{e_del}").status_code, 200)
+            return json.dumps({
+                "headline": "已删内容",
+                "cards": [{"kind": "chapter", "title": "私密卡", "body": "不应落库", "refs": [{"id": e_del, "quote": "马上要删掉的私密内容。"}]}],
+            }, ensure_ascii=False)
+
+        with patch.object(llm, "call_glm", side_effect=del_in_flight):
+            r_del = self.client.post("/api/almanac/generate")
+        self.assertEqual(r_del.status_code, 409)
+        self.assertFalse(self.client.get("/api/almanac").json()["generated"])
+
+        # Concurrent older generate must not overwrite newer generate
+        e_old = self._insert_entry("2026-10-18", "旧版引文内容。", "# 十月十八\n旧版引文内容。")
+        req1_in = threading.Event()
+        req2_done = threading.Event()
+        call_no = [0]
+        lk = threading.Lock()
+
+        def race_llm(prompt, *_a, **_kw):
+            with lk:
+                call_no[0] += 1
+                n = call_no[0]
+            if n == 1:
+                req1_in.set()
+                req2_done.wait(timeout=5)
+                return json.dumps({
+                    "headline": "旧版年鉴",
+                    "cards": [{"kind": "chapter", "title": "旧卡片", "body": "基于旧快照", "refs": [{"id": e_old, "quote": "旧版引文内容。"}]}],
+                }, ensure_ascii=False)
+            latest_id = json.loads(prompt)["entries"][-1]["id"]
+            return json.dumps({
+                "headline": "新版年鉴",
+                "cards": [{"kind": "milestone", "title": "新卡片", "body": "基于新快照", "refs": [{"id": latest_id, "quote": "第三篇最新突破。"}]}],
+            }, ensure_ascii=False)
+
+        out = {}
+        def worker():
+            c1 = TestClient(main.app, base_url="https://testserver")
+            c1.post("/api/login", json={"password": "local-test-only"})
+            out["req1"] = c1.post("/api/almanac/generate")
+
+        with patch.object(llm, "call_glm", side_effect=race_llm):
+            t = threading.Thread(target=worker)
+            t.start()
+            self.assertTrue(req1_in.wait(timeout=5))
+            self._insert_entry("2026-11-01", "第三篇最新突破。", "# 十一月\n第三篇最新突破。")
+            out["req2"] = self.client.post("/api/almanac/generate")
+            req2_done.set()
+            t.join(timeout=5)
+
+        self.assertEqual(out["req2"].status_code, 200)
+        self.assertEqual(out["req1"].status_code, 200)
+        final = self.client.get("/api/almanac").json()
+        self.assertEqual(final["headline"], "新版年鉴")
+        self.assertFalse(final["stale"])
+
+    def test_growth_almanac_backup_roundtrip_and_legacy_db_resilience(self):
+        e1 = self._insert_entry("2026-09-01", "总觉得一焦虑就列十个计划。", "# 九月\n总觉得一焦虑就列十个计划。")
+        self.sqlite_conn.execute("INSERT INTO daily_moods(date, mood) VALUES('2026-09-01', '平静')")
+        self.sqlite_conn.execute("INSERT INTO life_chapters(title, start_date, end_date) VALUES('章节一', '2026-09-01', '2026-09-30')")
+        self.sqlite_conn.execute("INSERT INTO highlights(entry_id, entry_date, quote) VALUES(?, '2026-09-01', '总觉得一焦虑就列十个计划。')", (e1,))
+        self.sqlite_conn.commit()
+
+        reply = {
+            "headline": "珍贵的成长年鉴标题",
+            "cards": [{
+                "kind": "loop", "title": "计划循环", "body": "焦虑时爱列满计划。",
+                "steps": ["焦虑", "列计划"],
+                "refs": [{"id": e1, "quote": "总觉得一焦虑就列十个计划。"}],
+            }],
+        }
+        with patch.object(llm, "call_glm", return_value=json.dumps(reply, ensure_ascii=False)):
+            self.assertEqual(self.client.post("/api/almanac/generate").status_code, 200)
+
+        # Export includes almanac; restore with shifted entry IDs remaps refs and keeps non-stale
+        backup = self.client.get("/api/export/json").json()
+        self.assertIn("almanac", backup)
+        self.assertEqual(backup["almanac"]["headline"], "珍贵的成长年鉴标题")
+
+        self.sqlite_conn.executescript("DELETE FROM growth_almanac; DELETE FROM highlights; DELETE FROM life_chapters; DELETE FROM entries;")
+        self.sqlite_conn.execute("INSERT INTO entries(id, date, raw, polished) VALUES(50, '2026-01-01', '占位', '占位')")
+        self.sqlite_conn.execute("DELETE FROM entries WHERE id=50")
+        self.sqlite_conn.commit()
+
+        imp1 = self.client.post("/api/import", json=backup)
+        self.assertEqual(imp1.status_code, 200)
+        self.assertEqual(imp1.json()["almanac"], 1)
+        restored = self.client.get("/api/almanac").json()
+        self.assertTrue(restored["generated"])
+        self.assertFalse(restored["stale"])
+        self.assertEqual(restored["headline"], "珍贵的成长年鉴标题")
+        self.assertEqual(len(restored["cards"]), 1)
+        new_eid = restored["cards"][0]["refs"][0]["id"]
+        self.assertNotEqual(new_eid, e1)
+        self.assertEqual(self.client.get(f"/api/entries/{new_eid}").status_code, 200)
+
+        # Idempotent second import leaves almanac unchanged
+        imp2 = self.client.post("/api/import", json=backup)
+        self.assertEqual(imp2.status_code, 200)
+        self.assertEqual(imp2.json()["almanac"], 0)
+
+        # /api/bootstrap executes daily_moods, life_chapters, highlights at most once each
+        executed = []
+        orig = _ShimCursor.execute
+        def spy(cursor_self, sql, params=()):
+            executed.append(" ".join(sql.split()))
+            return orig(cursor_self, sql, params)
+        with patch.object(_ShimCursor, "execute", spy):
+            self.assertEqual(self.client.get("/api/bootstrap").status_code, 200)
+        self.assertEqual(sum(1 for q in executed if "FROM daily_moods" in q), 1)
+        self.assertEqual(sum(1 for q in executed if "FROM life_chapters" in q), 1)
+        self.assertEqual(sum(1 for q in executed if "FROM highlights" in q), 1)
+
+        # Corrupt cards_json items never leak
+        self.sqlite_conn.execute(
+            "UPDATE growth_almanac SET cards_json=? WHERE id=1",
+            ('[null, 123, "bad", {"title": "no-body", "refs": "not-a-list"}]',),
+        )
+        self.sqlite_conn.commit()
+        corrupt_view = self.client.get("/api/bootstrap").json()["almanac"]
+        self.assertFalse(corrupt_view["generated"])
+        self.assertEqual(corrupt_view["cards"], [])
+
+        # Missing growth_almanac table degrades gracefully to HTTP 200 on bootstrap, almanac, and export
+        self.sqlite_conn.execute("DROP TABLE growth_almanac")
+        self.sqlite_conn.commit()
+        b_res = self.client.get("/api/bootstrap")
+        a_res = self.client.get("/api/almanac")
+        e_res = self.client.get("/api/export/json")
+        self.assertEqual(b_res.status_code, 200)
+        self.assertEqual(a_res.status_code, 200)
+        self.assertEqual(e_res.status_code, 200)
+        self.assertFalse(a_res.json()["generated"])
+        self.assertIsNone(e_res.json()["almanac"])
 
 
 if __name__ == "__main__":

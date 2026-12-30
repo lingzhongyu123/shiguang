@@ -1733,3 +1733,250 @@ test('phase 4: appearance settings, scenery favorites, solid mode, motion tiers,
   c.openFutureLettersDialog(null, c.state.entries[0]);
   assert.equal(e('flComposeFold').open, true);
 });
+
+test('growth almanac deck renders instant cached cards, stale badge, and back-button dismissal', async () => {
+  const almanacSrc = fs.readFileSync('static/almanac.js', 'utf8');
+  const { context: c, element: e } = harness();
+  const cls = new Set();
+  c.document.body.dataset = { pane: 'profile' };
+  c.document.body.classList = {
+    add(k) { cls.add(k); }, remove(k) { cls.delete(k); }, contains(k) { return cls.has(k); },
+    toggle(k, f) { if (f === undefined) { if (cls.has(k)) cls.delete(k); else cls.add(k); } else if (f) cls.add(k); else cls.delete(k); }
+  };
+  c.document.addEventListener = () => {};
+  c.prefersReducedMotion = () => true;
+  vm.runInContext(almanacSrc, c);
+
+  // Pre-generation starter slides include chapters & highlights instantly
+  const starter = {
+    generated: false, generatedAt: '', headline: '', cards: [], stale: false, newEntriesSince: 2,
+    stats: { totalEntries: 2, firstDate: '2026-05-04', latestDate: '2026-07-24', spanDays: 82, topMood: '愉快', moodCounts: { '愉快': 2 } },
+    chapterBriefs: [{ id: 1, title: '第一章 找到节奏', startDate: '2026-05-04', endDate: '2026-07-24', summary: '开始坚持慢跑' }],
+    recentHighlights: [{ id: 1, entryId: 1, entryDate: '2026-05-04', quote: '沿着河岸慢慢跑了三公里。' }]
+  };
+  c.state.almanac = starter;
+  const starterSlides = c.buildAlmanacSlidesModel(starter);
+  assert.deepEqual(Array.from(starterSlides.map(s => s.type)), ['cover', 'chapters', 'highlights', 'closing']);
+  c.renderAlmanacEntryPoints();
+  assert.match(e('almanacHeroMeta').textContent, /共 2 篇日记/);
+
+  // Persisted generated cards + stale indicator
+  const persisted = {
+    generated: true, generatedAt: '2026-12-30 10:00:00', headline: '慢慢找到自己的节奏',
+    stale: true, newEntriesSince: 3,
+    stats: { totalEntries: 12, firstDate: '2026-05-04', latestDate: '2026-12-30', spanDays: 241, topMood: '愉快', moodCounts: { '愉快': 6, '平静': 4 } },
+    cards: [
+      { kind: 'loop', kicker: '反复出现的循环', title: '先准备再出发', body: '常想买齐装备再开始。', steps: ['想开始', '等准备齐', '拖延'], accent: 'snow', refs: [{ id: 1, date: '2026-05-04', quote: '先买齐装备' }] },
+      { kind: 'prediction', kicker: '没发生的担忧', title: '十分钟也能坚持', body: '出门后反而跑得很轻松。', before: '担心坚持不下去', after: '连续出门形成节奏', accent: 'lake', refs: [{ id: 2, date: '2026-06-15', quote: '风很舒服' }] }
+    ]
+  };
+  c.state.almanac = persisted;
+  c.renderAlmanacEntryPoints();
+  assert.equal(e('almanacHeroTitle').textContent, '慢慢找到自己的节奏');
+  assert.match(e('almanacHeroBadge').textContent, /新添 3 篇/);
+
+  c.openAlmanacDeck(0);
+  assert.equal(e('almanacDeck').hidden, false);
+  assert.equal(cls.has('almanac-open'), true);
+  assert.equal(e('almanacCounter').textContent, '1 / 4');
+  assert.match(e('almanacTrack').innerHTML, /先准备再出发/);
+  assert.match(e('almanacTrack').innerHTML, /当时担忧/);
+
+  c.goAlmanacSlide(1, true);
+  assert.equal(e('almanacCounter').textContent, '2 / 4');
+  assert.equal(e('almanacDeck').dataset.accent, 'snow');
+
+  // Back button closes Almanac cleanly
+  assert.equal(c.window.__sgHandleBack(), true);
+  assert.equal(e('almanacDeck').hidden, true);
+  assert.equal(cls.has('almanac-open'), false);
+});
+
+test('native physics gesture math: rubber band, axis lock, dismiss scale, nav indicator interpolation & guards', () => {
+  const gestureSrc = fs.readFileSync('static/gestures.js', 'utf8');
+  const { context: c } = harness();
+  const cls = new Set();
+  c._authenticated = true;
+  c.document.body.dataset = { pane: 'record' };
+  c.document.body.classList = {
+    add(k) { cls.add(k); }, remove(k) { cls.delete(k); }, contains(k) { return cls.has(k); }
+  };
+  c.document.querySelector = () => null;
+  vm.runInContext(gestureSrc, c);
+
+  // Rubber band preserves sign and applies sublinear damping
+  const rb1 = c.gestureRubberBand(100, 200);
+  const rb2 = c.gestureRubberBand(200, 200);
+  assert.ok(rb1 > 0 && rb1 < 40);
+  assert.ok(rb2 > rb1 && rb2 < 60);
+  assert.ok(c.gestureRubberBand(-100, 200) < 0);
+
+  // Axis lock distinguishes horizontal, vertical, and sub-threshold jitter
+  assert.equal(c.gestureLockAxis(5, 3, 10, 1.25), '');
+  assert.equal(c.gestureLockAxis(32, 10, 10, 1.25), 'x');
+  assert.equal(c.gestureLockAxis(10, 32, 10, 1.25), 'y');
+
+  // Scale-to-dismiss transform clamps scale and computes rounded corners smoothly
+  const edgeMid = c.gestureDismissTransform(100, 12, 'edge', 390, 844);
+  assert.ok(edgeMid.progress > 0.4 && edgeMid.progress < 0.6);
+  assert.ok(edgeMid.scale < 0.95 && edgeMid.scale > 0.84);
+  assert.ok(edgeMid.radius > 10);
+  const pullMax = c.gestureDismissTransform(0, 500, 'pull', 390, 844);
+  assert.equal(pullMax.progress, 1);
+  assert.equal(pullMax.scale, 0.84);
+
+  // Nav indicator interpolates smoothly between adjacent buttons
+  const mid = c.gestureInterpolateIndicator({ x: 10, w: 60 }, { x: 90, w: 68 }, 0.5);
+  assert.equal(mid.x, 50);
+  assert.equal(mid.w, 64);
+
+  // Tab swipe guard blocks inside horizontal scrollers, inputs, and overlay modes
+  assert.equal(c.gestureTabSwipeAllowed({ closest: () => null }), true);
+  assert.equal(c.gestureTabSwipeAllowed({ closest: (sel) => sel.includes('.tl-track') ? {} : null }), false);
+  assert.equal(c.gestureTabSwipeAllowed({ closest: (sel) => sel.includes('.mm-viewport') ? {} : null }), false);
+  assert.equal(c.gestureTabSwipeAllowed({ closest: (sel) => sel.includes('#calendarCard') ? {} : null }), false);
+
+  // Ask card soft keyboard-up blocks tab swipe
+  const askCls = new Set(['keyboard-up']);
+  c.$('askCard').classList = { contains: (k) => askCls.has(k) };
+  assert.equal(c.gestureTabSwipeAllowed({ closest: () => null }), false);
+  askCls.delete('keyboard-up');
+  assert.equal(c.gestureTabSwipeAllowed({ closest: () => null }), true);
+
+  // Chat sidebar flag only blocks while actually on chat pane
+  c._chatSidebarOpen = true;
+  c.document.body.dataset.pane = 'chat';
+  assert.equal(c.gestureTabSwipeAllowed({ closest: () => null }), false);
+  c.document.body.dataset.pane = 'record';
+  assert.equal(c.gestureTabSwipeAllowed({ closest: () => null }), true);
+  c._chatSidebarOpen = false;
+
+  cls.add('reading-open');
+  assert.equal(c.gestureTabSwipeAllowed({ closest: () => null }), false);
+  cls.delete('reading-open');
+  cls.add('almanac-open');
+  assert.equal(c.gestureTabSwipeAllowed({ closest: () => null }), false);
+});
+
+test('gestureClassifyReader handles edge, pull-down, thumb-arc, page turn, and vertical scroll with zero dead zones', () => {
+  const gestureSrc = fs.readFileSync('static/gestures.js', 'utf8');
+  const { context: c } = harness();
+  vm.runInContext(gestureSrc, c);
+
+  // Below 10px hypotenuse stays undecided
+  assert.equal(c.gestureClassifyReader(6, 6, 12, 0), '');
+  assert.equal(c.gestureClassifyReader(0, 9, 195, 0), '');
+
+  // Left-edge dismiss works right at dx=10 without falling into page turn
+  assert.equal(c.gestureClassifyReader(10, 0, 12, 0), 'dismiss-edge');
+  assert.equal(c.gestureClassifyReader(15, 10, 28, 120), 'dismiss-edge');
+
+  // Top pull-down works at dy=10, dy=11, and natural thumb-arc diagonals
+  assert.equal(c.gestureClassifyReader(0, 10, 195, 0), 'dismiss-pull');
+  assert.equal(c.gestureClassifyReader(0, 11, 195, 0), 'dismiss-pull');
+  assert.equal(c.gestureClassifyReader(13, 16, 195, 0), 'dismiss-pull');
+
+  // Upward scroll at top or downward scroll away from top yields to native scrolling
+  assert.equal(c.gestureClassifyReader(0, -24, 195, 0), 'ignore');
+  assert.equal(c.gestureClassifyReader(0, 24, 195, 150), 'ignore');
+
+  // Horizontal page turns outside left edge, or leftward from left edge
+  assert.equal(c.gestureClassifyReader(28, 4, 120, 0), 'page');
+  assert.equal(c.gestureClassifyReader(-28, 4, 12, 0), 'page');
+});
+
+test('almanac preserves ref.kind, clears state on logout during in-flight generate, and persists in offline vault', async () => {
+  const almanacSrc = fs.readFileSync('static/almanac.js', 'utf8');
+  const offlineSrc = fs.readFileSync('static/offline.js', 'utf8');
+  const stores = { vault: new Map(), outbox: new Map() };
+  function fakeReq(result) {
+    const r = { result };
+    setImmediate(() => { if (r.onsuccess) r.onsuccess({ target: r }); });
+    return r;
+  }
+  const fakeIDB = {
+    open() {
+      return fakeReq({
+        objectStoreNames: { contains: () => true },
+        transaction(name) {
+          const map = stores[name];
+          const tx = {
+            objectStore() {
+              return {
+                put(val, key) { const k = key !== undefined ? key : val.request_id; map.set(k, val); return fakeReq(k); },
+                get(key) { return fakeReq(map.get(key)); },
+                getAll() { return fakeReq(Array.from(map.values())); },
+                delete(key) { map.delete(key); return fakeReq(true); },
+                clear() { map.clear(); return fakeReq(true); }
+              };
+            }
+          };
+          setImmediate(() => tx.oncomplete && tx.oncomplete());
+          return tx;
+        }
+      });
+    }
+  };
+
+  const { context: c, element: e } = harness();
+  c.indexedDB = fakeIDB;
+  const bodyCls = new Set();
+  c.document.body.dataset = { pane: 'log' };
+  c.document.body.classList = {
+    add(k) { bodyCls.add(k); }, remove(k) { bodyCls.delete(k); }, contains(k) { return bodyCls.has(k); },
+    toggle(k, f) { if (f === undefined) { if (bodyCls.has(k)) bodyCls.delete(k); else bodyCls.add(k); } else if (f) bodyCls.add(k); else bodyCls.delete(k); }
+  };
+  const toastCls = new Set();
+  e('toast').classList = { add(k) { toastCls.add(k); }, remove(k) { toastCls.delete(k); }, contains(k) { return toastCls.has(k); } };
+  c.document.addEventListener = () => {};
+  c.prefersReducedMotion = () => true;
+  vm.runInContext(offlineSrc, c);
+  vm.runInContext(almanacSrc, c);
+
+  // 1) ref.kind is rendered into DOM and forwarded to previewJournalSource
+  const quoteBtn = { dataset: { almanacRefId: '7', almanacRefDate: '2026-05-04', almanacRefQuote: '原话片段', almanacRefKind: 'raw' } };
+  e('almanacTrack').querySelectorAll = (sel) => (sel === '[data-almanac-ref-id]' ? [quoteBtn] : []);
+  let previewed = null;
+  c.window.previewJournalSource = (eid, pt) => { previewed = { eid, pt }; };
+  const almanacData = {
+    generated: true, generatedAt: '2026-12-30 10:00:00', headline: '私人标题',
+    stale: false, newEntriesSince: 0,
+    stats: { totalEntries: 1, firstDate: '2026-05-04', latestDate: '2026-05-04', spanDays: 1, topMood: '平静', moodCounts: { '平静': 1 } },
+    cards: [{ kind: 'loop', kicker: '循环', title: '卡标题', body: '正文', accent: 'snow', refs: [{ id: 7, date: '2026-05-04', quote: '原话片段', kind: 'raw' }] }]
+  };
+  c.state.entries = [{ id: 7, date: '2026-05-04', polished: '# 标题\n正文' }];
+  c.state.almanac = almanacData;
+  c.openAlmanacDeck(0);
+  assert.match(e('almanacTrack').innerHTML, /data-almanac-ref-kind="raw"/);
+  quoteBtn.onclick();
+  assert.deepEqual(JSON.parse(JSON.stringify(previewed)), {
+    eid: 7,
+    pt: { date: '2026-05-04', quote: '原话片段', kind: 'raw' }
+  });
+
+  // 2) Offline vault saves & patches almanac and restores it on offline boot
+  await c.saveOfflineVault({ entries: c.state.entries, almanac: almanacData });
+  assert.equal(stores.vault.get('bootstrap').almanac.headline, '私人标题');
+  await c.patchOfflineVault({ almanac: Object.assign({}, almanacData, { headline: '更新后的标题' }) });
+  c.state.almanac = null;
+  c._authenticated = false;
+  await c.tryBootFromOfflineVault();
+  assert.equal(c.state.almanac.headline, '更新后的标题');
+
+  // 3) Logout during in-flight generate clears state/DOM and suppresses stale settle side effects
+  let settleGen;
+  c.api = () => new Promise((_, rej) => { settleGen = () => rej(new Error('会话已更换')); });
+  const pending = c.triggerAlmanacGenerate();
+  assert.equal(c._almanacBusy, true);
+  await c.showLogin();
+  assert.equal(c._almanacBusy, false);
+  assert.equal(c.state.almanac, null);
+  assert.equal(e('almanacTrack').innerHTML, '');
+  assert.equal(e('almanacBars').innerHTML, '');
+  assert.notEqual(e('almanacHeroTitle').textContent, '更新后的标题');
+  toastCls.clear();
+  settleGen();
+  await pending;
+  assert.equal(c._almanacBusy, false);
+  assert.equal(toastCls.has('show'), false);
+});

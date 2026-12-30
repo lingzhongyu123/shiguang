@@ -12,6 +12,14 @@ var _readerLongTimer = null;
 var _readerCopyMenuOpen = false;
 var _readerPrefsOpen = false;
 var _readerMoreOpen = false;
+var _readerFlipTimer = null;
+
+function cancelReaderFlipTimer() {
+  if (_readerFlipTimer) {
+    clearTimeout(_readerFlipTimer);
+    _readerFlipTimer = null;
+  }
+}
 
 function loadReaderPrefs() {
   try {
@@ -153,6 +161,9 @@ function setReaderChromeHidden(hidden) {
 /* ---- FLIP 350ms 卡片放大进独立阅读器 & 缩回原卡 ---- */
 function openReaderWithFlip(eid, sourceEl) {
   if (_editingEntry !== null) { toast("请先保存或取消正在编辑的正文"); return; }
+  cancelReaderFlipTimer();
+  if (typeof cancelReaderGesture === "function") cancelReaderGesture();
+  if (typeof cancelTabGesture === "function") cancelTabGesture();
   var rect = null;
   if (sourceEl && typeof sourceEl.getBoundingClientRect === "function" && !prefersReducedMotion()) {
     rect = sourceEl.getBoundingClientRect();
@@ -181,7 +192,9 @@ function openReaderWithFlip(eid, sourceEl) {
     wrap.style.transition = "transform var(--dur-expand, 350ms) cubic-bezier(.22, 1, .36, 1), opacity 220ms ease";
     wrap.style.transform = "translate3d(0, 0, 0) scale(1, 1)";
     wrap.style.opacity = "1";
-    setTimeout(function () {
+    _readerFlipTimer = setTimeout(function () {
+      _readerFlipTimer = null;
+      if (wrap.dataset && wrap.dataset.dragging) return;
       wrap.style.transition = "";
       wrap.style.transform = "";
       wrap.style.transformOrigin = "";
@@ -192,6 +205,9 @@ function openReaderWithFlip(eid, sourceEl) {
 
 function closeReaderWithFlip() {
   if (!_readingMode) return false;
+  cancelReaderFlipTimer();
+  if (typeof cancelReaderGesture === "function") cancelReaderGesture();
+  if (typeof cancelTabGesture === "function") cancelTabGesture();
   saveReaderScrollPos(_selectedEntryId);
   closeReaderPopups();
   setReaderChromeHidden(false);
@@ -200,7 +216,8 @@ function closeReaderWithFlip() {
     wrap.style.transition = "transform 220ms cubic-bezier(.4, 0, .2, 1), opacity 200ms ease";
     wrap.style.transform = "translate3d(0, 18px, 0) scale(.96)";
     wrap.style.opacity = "0";
-    setTimeout(function () {
+    _readerFlipTimer = setTimeout(function () {
+      _readerFlipTimer = null;
       wrap.style.transition = "";
       wrap.style.transform = "";
       wrap.style.opacity = "";
@@ -557,6 +574,7 @@ function bindStandaloneReaderUI(root, entry) {
     bodyEl.addEventListener("click", function (e) {
       if (!_readingMode || _editingEntry !== null) return;
       if (e.target && e.target.closest && e.target.closest("button, a")) return;
+      if (typeof _readerGestureSuppressClickUntil !== "undefined" && Date.now() < _readerGestureSuppressClickUntil) return;
       if (closeReaderPopups()) return;
       var now = Date.now();
       if (now - _readerLastTap < 280) {

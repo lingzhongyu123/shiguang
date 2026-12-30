@@ -55,6 +55,7 @@ function saveOfflineVault(data) {
     futureLetters: Array.isArray(data.futureLetters) ? data.futureLetters : (state.futureLetters || []),
     chapters: Array.isArray(data.chapters) ? data.chapters : (state.chapters || []),
     parallelMoments: data.parallelMoments || state.parallelMoments || null,
+    almanac: data.almanac !== undefined ? data.almanac : (state.almanac || null),
     profile: data.profile || state.profile || null,
     events: Array.isArray(data.events) ? data.events : (state.events || []),
     abstinence: data.abstinence || state.abstinence || null,
@@ -66,6 +67,26 @@ function saveOfflineVault(data) {
     _offlineVaultStats = { entries: snap.entries.length, savedAt: snap.savedAt };
     updateOfflinePrivacyStatus();
     return true;
+  });
+}
+
+function patchOfflineVault(patch) {
+  if (!patch || typeof patch !== "object") return Promise.resolve(false);
+  return loadOfflineVault().then(function (snap) {
+    if (!snap) {
+      if (typeof state === "undefined" || !Array.isArray(state.entries)) return false;
+      var base = { entries: state.entries };
+      Object.keys(patch).forEach(function (k) { base[k] = patch[k]; });
+      return saveOfflineVault(base);
+    }
+    Object.keys(patch).forEach(function (k) { snap[k] = patch[k]; });
+    snap.savedAt = new Date().toISOString();
+    return idbRun("vault", "readwrite", function (s) { return s.put(snap, "bootstrap"); }).then(function (key) {
+      if (key !== "bootstrap") return false;
+      _offlineVaultStats = { entries: snap.entries.length, savedAt: snap.savedAt };
+      updateOfflinePrivacyStatus();
+      return true;
+    });
   });
 }
 
