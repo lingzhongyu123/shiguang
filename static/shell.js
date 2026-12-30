@@ -37,6 +37,8 @@ function setFocusWriter(enabled) {
   var field = $("inRaw");
   var toggle = $("btnWriteFocus");
   var label = enabled ? "退出全屏写作" : "全屏写作";
+  // 隐藏后 textarea.scrollTop 会变成 0，先保存当前阅读位置。
+  if (!enabled && typeof saveWriterCursor === "function") saveWriterCursor();
   body.classList.toggle("writing-open", enabled);
   if (toggle) {
     toggle.setAttribute("aria-pressed", String(enabled));
@@ -60,7 +62,7 @@ function setFocusWriter(enabled) {
     field.focus({preventScroll:true});
     if (typeof restoreWriterCursor === "function") restoreWriterCursor();
   } else {
-    if (typeof saveWriterCursor === "function") saveWriterCursor();
+    if (typeof cancelWriterPaste === "function") cancelWriterPaste();
     if (typeof showPasteTitleBanner === "function") showPasteTitleBanner(null);
     if (window.visualViewport) {
       window.visualViewport.removeEventListener("resize", sizeWriter);
@@ -81,6 +83,7 @@ function sizeWriter() {
   var style = document.body.style;
   style.setProperty("--writer-height", view.height + "px");
   style.setProperty("--writer-top", view.offsetTop + "px");
+  document.body.classList.toggle("writer-compact", view.height < 480);
 }
 
 (function initShell() {

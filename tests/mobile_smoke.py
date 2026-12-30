@@ -133,6 +133,7 @@ def check(page, client, output):
     assert not page.evaluate('document.body.classList.contains("pure-scenery")')
     click("#btnWriteFocus")
     assert page.locator("#navTabs").is_hidden()
+    check_note_paste(page, capture)
     page.fill("#inRaw", "走到湖边的时候，刚好赶上落日。\n\n以前总想着跑完五公里，今天却想多停一会儿，把这片天看完。")
     assert "草稿已存本机" in page.inner_text("#draftStatus")
     capture("writing")
@@ -408,6 +409,8 @@ def check(page, client, output):
       return rect.left >= track.left - 1 && rect.right <= track.right + 1;
     }""")
     capture("archive-notice")
+    click('[data-tl-zoom="2"]')
+    assert page.locator("#tlReaderWrap").is_hidden()
     click("#archiveNotice")
     page.wait_for_selector("#archiveNotice", state="hidden")
     page.wait_for_selector('#tlReader[data-eid="2"]')
@@ -443,6 +446,48 @@ def check(page, client, output):
     assert page.locator("#navTabs").is_hidden()
     capture("login")
     assert not errors, errors
+
+
+def check_note_paste(page, capture):
+    text = "傍晚的风\n  晚饭后去了湖边，难得赶上今天的晚霞。这回我没急着往前赶，坐在岸边待了好一会儿。\n\n\n"
+    text += "日落以后风渐渐凉了下来，水面的颜色也跟着变了。\n" * 20
+    page.evaluate("text => { navigator.clipboard.readText = async () => text; }", text)
+    page.click("#btnWriterPaste")
+    page.wait_for_selector("#pasteAssistBar")
+    page.set_viewport_size({"width": 320, "height": 397})
+    page.wait_for_selector("#writerJumps")
+    assert page.input_value("#inRaw") == text
+    assert page.locator("#inRaw").bounding_box()["height"] > 135
+    assert page.locator(".writer-toolbar").evaluate("el => el.scrollWidth <= el.clientWidth")
+    capture("paste-short")
+    page.click("#btnDraftStart")
+    page.wait_for_function('$("inRaw").scrollTop === 0 && $("inRaw").selectionStart === 0')
+    page.click("#btnDraftEnd")
+    page.wait_for_function('$("inRaw").scrollTop > 0 && $("inRaw").selectionStart === $("inRaw").value.length')
+    page.keyboard.insert_text("  还想再来一次。  ")
+    actual = page.input_value("#inRaw")
+    page.click("#btnPasteApplyTitle")
+    assert page.input_value("#inRaw") == "# " + actual.replace("\n", "\n\n", 1)
+    page.click("#btnWriteUndo")
+    assert page.input_value("#inRaw") == actual
+    page.click("#btnWriterPaste")
+    assert page.input_value("#inRaw") == actual + "\n\n" + text
+    page.click("#btnWriteUndo")
+    assert page.input_value("#inRaw") == actual
+    page.evaluate('() => { navigator.clipboard.readText = async () => {throw new Error("denied")}; }')
+    page.click("#btnWriterPaste")
+    assert page.input_value("#inRaw") == actual
+    assert "长按输入框" in page.inner_text("#toast")
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.wait_for_selector("#toast.show", state="hidden")
+    page.evaluate('''() => {
+      const field = $("inRaw");
+      field.setSelectionRange(210,210);
+      field.scrollTop = 354;
+    }''')
+    page.click("#btnWriteDone")
+    page.click("#btnWriteFocus")
+    page.wait_for_function('$("inRaw").selectionStart === 210 && Math.abs($("inRaw").scrollTop - 354) < 2')
 
 
 def check_long_reader(page, capture):

@@ -202,6 +202,11 @@ function showLogin() {
   resetChatView();
   _archiveRefresh = null;
   setArchiveNotice(null);
+  if (_poller) clearInterval(_poller.ival);
+  _poller = _pendingNew = null;
+  clearJobProgress();
+  $("btnProcess").disabled = false;
+  if (typeof syncWriterSubmitState === "function") syncWriterSubmitState(false);
   if ($("sourceSheet") && $("sourceSheet").open) $("sourceSheet").close();
   if ($("storyDirectory") && $("storyDirectory").open) $("storyDirectory").close();
   if (typeof setPureScenery === "function") setPureScenery(false);
@@ -722,8 +727,63 @@ function stashFailedRaw(raw) {
     var old = localStorage.getItem("sg_failed_raw");
     if (old && old !== raw) raw = old + "\n\n————\n\n" + raw;
     localStorage.setItem("sg_failed_raw", raw);
-  } catch (e) {}
+    return true;
+  } catch (e) { return false; }
 }
+
+// 进度与时间轴分开维护，切换月份、浏览旧日记时不重建正文预览。
+function clearJobProgress() {
+  $("pendingEntry").hidden = true;
+  $("procHint").hidden = true;
+  $("procHint").textContent = DEFAULT_HINT;
+  $("pendDraft").hidden = true;
+  $("pendDraft").open = false;
+  $("pendPreview").textContent = "";
+  $("btnReconnectJob").hidden = true;
+}
+
+function showJobProgress(job, since, disconnected) {
+  var phase = job.stage || "";
+  var label = {embedding:"正在查找相关记忆", generating:"正在整理日记", saving:"正在归档"}[phase] || "等待整理";
+  var sec = Math.max(0, Math.floor((Date.now() - since) / 1000));
+  var clock = sec < 60 ? sec + " 秒" : Math.floor(sec / 60) + " 分 " + (sec % 60) + " 秒";
+  var title = disconnected ? "进度更新已暂停" : label;
+  var card = $("pendingEntry");
+  card.hidden = false;
+  card.dataset.phase = disconnected ? "offline" : phase;
+  if ($("pendStage").textContent !== title) $("pendStage").textContent = title;
+  $("pendTime").textContent = disconnected ? "" : clock;
+  var receipt = _pendingNew && ["/周总结","/月总结","/查看画像"].indexOf(_pendingNew.mode) >= 0 ? "请求已接收" : "原文已保存";
+  $("pendHint").textContent = receipt + (disconnected ? "，可重新连接查看。" : "，可以先离开。");
+  $("btnReconnectJob").hidden = !disconnected;
+  $("procHint").hidden = false;
+  $("procHint").textContent = receipt + " · " + title + (disconnected ? "，到日志页重连" : " · " + clock);
+  if (job.preview && job.preview !== $("pendPreview").textContent) {
+    var preview = $("pendPreview");
+    var y = preview.scrollTop;
+    preview.textContent = job.preview;
+    $("pendCount").textContent = Array.from(job.preview).length + " 字 · 尚未归档";
+    if ($("pendDraft").hidden) {
+      $("pendDraft").hidden = false;
+      $("pendDraft").open = true;
+    }
+    preview.scrollTop = y;
+  }
+}
+
+function resumeJournalJob() {
+  if (_poller || !_authenticated || $("pendingEntry").hidden || $("btnReconnectJob").hidden) return;
+  var job = _pendingNew;
+  if (!job || !job.id) return;
+  pollJob(job.id, null);
+}
+$("btnReconnectJob").onclick = resumeJournalJob;
+if (window.addEventListener) window.addEventListener("online", resumeJournalJob);
+if (document.addEventListener) document.addEventListener("visibilitychange", function () {
+  if (document.hidden || !_authenticated) return;
+  if (_poller && _poller.check) _poller.check();
+  else if (navigator.onLine !== false) resumeJournalJob();
+});
 
 function pollJob(jid, btn) {
   // 点「查看处理进度」时沿用当前任务，避免重置计时或遗失写作页的提交按钮。
@@ -744,7 +804,15 @@ function pollJob(jid, btn) {
     }).catch(function () {});
   }
   var t0 = Date.now();
-  try { localStorage.setItem("sg_job", JSON.stringify({ id: jid, t: t0 })); } catch (e) {}
+  if (!_pendingNew || (_pendingNew.id && _pendingNew.id !== jid)) _pendingNew = {};
+  var resuming = _pendingNew.id === jid;
+  if (!resuming) clearJobProgress();
+  _pendingNew.id = jid;
+  var since = _pendingNew.t0 || t0;
+  _pendingNew.t0 = since;
+  try { localStorage.setItem("sg_job", JSON.stringify({id:jid, t:since, mode:_pendingNew.mode, date:_pendingNew.date})); } catch (e) {}
+  showJobProgress({}, since, false);
+  if (!_readingMode && !_tlVisibleEntries.length) renderLog();
   var errs = 0;  // 网络闪断容忍:连续 3 次失败才放弃
   var p = { jid: jid, ival: null, submitBtn:btn };
   function finish(job, errMsg) {
@@ -754,8 +822,12 @@ function pollJob(jid, btn) {
     // 原文还在服务端 jobs 表里,不能因为前端断连就当任务没了
     var known = !!job;
     var pending = _pendingNew;
-    _pendingNew = null;
-    if ($("pendingEntry")) $("pendingEntry").remove();
+    if (known) {
+      _pendingNew = null;
+      clearJobProgress();
+    } else {
+      showJobProgress({}, since, true);
+    }
     if (!_readingMode && !_tlVisibleEntries.length) renderLog();
     if (known) {
       try {
@@ -768,8 +840,6 @@ function pollJob(jid, btn) {
       btn.textContent = "提交并处理";
     }
     if (typeof syncWriterSubmitState === "function") syncWriterSubmitState(false);
-    $("procHint").textContent = DEFAULT_HINT;
-    $("procHint").hidden = true;
     refreshJobs();
     if (job && job.status === "missing") {
       toast("任务记录已不存在(可能恢复过备份),无法续接");
@@ -779,11 +849,15 @@ function pollJob(jid, btn) {
     } else {
       var raw = job ? job.raw : "";
       if (!known) {
-        toast((errMsg || "连接中断") + " —— 任务仍在服务端,刷新页面可续接查看结果");
+        toast("进度暂时无法更新，原文已保存。可在日志页重连");
       } else if (raw) {
         if (!$("inRaw").value.trim()) {
           $("inRaw").value = raw;  // 处理失败时把口述原文找回来,不丢内容
+          if (pending && pending.date) $("inDate").value = pending.date;
+          if (pending && pending.mode !== undefined) $("inMode").value = pending.mode;
+          updateModeHint();
           saveDraft();
+          if (typeof resetWriterHistory === "function") resetWriterHistory();
           toast("处理失败,原文已恢复到输入框:" + (errMsg || "未知错误"));
         } else {
           // 输入框已有新内容,原文暂存,下次清空输入框打开页面时找回
@@ -795,34 +869,19 @@ function pollJob(jid, btn) {
       }
     }
   }
-  p.ival = setInterval(function () {
+  p.check = function () {
     if (p.busy || _poller !== p) return;
-    if (Date.now() - t0 > 21 * 60 * 1000) {  // 墙钟兜底
-      finish(null, "任务超时(服务可能重启过),请重新提交");
-      return;
-    }
     p.busy = true;
     api("GET", "/api/jobs/" + jid).then(function (job) {
       if (_poller !== p) return;
       if (job.status === "queued" || job.status === "running") {
+        // 手机休眠过久时先取终态，再判断是否暂停轮询。
+        if (Date.now() - t0 > 21 * 60 * 1000) { finish(null); return; }
         errs = 0;
-        var stages = { embedding: "正在查找相关记忆…", generating: "拾光正在整理日记…", saving: "正在归档…" };
-        var sec = Math.round((Date.now() - t0) / 1000);
-        $("procHint").hidden = false;
-        $("procHint").textContent = (btn ? "" : "后台任务:") + (stages[job.stage] || "排队/处理中…") + "(" + sec + "s)";
-        var sk = $("pendStage");
-        if (sk && _pendingNew) sk.textContent = (stages[job.stage] || "排队/处理中…") + "(" + sec + "s)";
-        if (sk && job.preview) {
-          var preview = $("pendPreview");
-          if (!preview) {
-            preview = document.createElement("div"); preview.id = "pendPreview";
-            preview.style.whiteSpace = "pre-wrap";
-            sk.parentNode.appendChild(preview);
-          }
-          preview.textContent = "生成中的正文（尚未归档）\n\n" + job.preview;
-        }
+        showJobProgress(job, since, false);
         return;
       }
+      if (job.status !== "done" && job.status !== "failed") throw new Error("进度暂不可用");
       finish(job, job.error);
     }).catch(function (e) {
       if (_poller !== p) return;
@@ -830,8 +889,10 @@ function pollJob(jid, btn) {
       // 404(任务不存在,如数据库重置后恢复备份)是确定终态,不能当"未知状态"保留续接
       finish(e.message.indexOf("不存在") >= 0 ? { status: "missing" } : null, e.message);
     }).finally(function () { p.busy = false; });
-  }, 1500);
+  };
   _poller = p;
+  p.ival = setInterval(p.check, 1500);
+  if (resuming) p.check();
 }
 
 /* 草稿自动保存:刷新/闪退不丢已输入的口述 */
@@ -844,16 +905,17 @@ function updateModeHint() {
 }
 function saveDraft() {
   var status = $("draftStatus");
+  var length = Array.from($("inRaw").value).length;
   try {
     localStorage.setItem("sg_draft", $("inRaw").value);
     localStorage.setItem("sg_draft_meta", JSON.stringify({mode: $("inMode").value, date: $("inDate").value}));
-    if (status) status.textContent = $("inRaw").value ? Array.from($("inRaw").value).length + " 字 · 草稿已存本机" : "";
+    if (status) status.textContent = length ? length + " 字 · 草稿已存本机" : "";
   } catch (e) {
     $("procHint").textContent = "浏览器无法保存草稿，请提交并确认原文已保存后再离开。";
     $("procHint").hidden = false;
     if (status) status.textContent = "本机未保存，请先复制文字";
   }
-  if (typeof syncWriterChrome === "function") syncWriterChrome();
+  if (typeof syncWriterChrome === "function") syncWriterChrome(length);
 }
 $("inRaw").addEventListener("input", saveDraft);
 $("inMode").addEventListener("change", function () { updateModeHint(); saveDraft(); });
@@ -868,6 +930,23 @@ function restoreDraft() {
   if (typeof syncWriterChrome === "function") syncWriterChrome();
 }
 
+// 仅清理已确认接收的同一篇。等待响应期间，用户可能已在写下一篇。
+function clearSubmittedDraft(payload) {
+  if ($("inRaw").value !== payload.raw || $("inMode").value !== payload.mode ||
+      ($("inDate").value || todayKey()) !== payload.date) return false;
+  $("inRaw").value = "";
+  $("inDate").value = todayKey();
+  if (["/周总结", "/月总结", "/查看画像"].indexOf(payload.mode) >= 0) {
+    $("inMode").value = "";
+    if (typeof rememberLastMode === "function") rememberLastMode("");
+    updateModeHint();
+  }
+  if (typeof resetWriterHistory === "function") resetWriterHistory();
+  try { localStorage.removeItem("sg_draft_cursor"); } catch (e) {}
+  saveDraft();
+  return true;
+}
+
 $("btnProcess").onclick = function () {
   var raw = $("inRaw").value; // Preserve the exact original, including whitespace.
   var mode = $("inMode").value;
@@ -877,6 +956,7 @@ $("btnProcess").onclick = function () {
     toast("还没有归档日志,先记录几条再总结"); return;
   }
   var btn = $("btnProcess");
+  if (typeof cancelWriterPaste === "function") cancelWriterPaste();
   var sentFromWriter = document.body.classList && document.body.classList.contains("writing-open");
   btn.disabled = true;
   btn.innerHTML = '<span class="spin"></span>正在整理…';
@@ -886,7 +966,8 @@ $("btnProcess").onclick = function () {
   var payload = {raw: raw, mode: mode, date: $("inDate").value || todayKey()};
   try {
     var previous = JSON.parse(localStorage.getItem("sg_submission") || "null");
-    payload.request_id = previous && previous.raw === raw && previous.mode === mode && previous.date === payload.date ? previous.request_id : newSubmissionId();
+    payload.request_id = previous && /^[a-zA-Z0-9_-]{16,80}$/.test(previous.request_id || "") &&
+      previous.raw === raw && previous.mode === mode && previous.date === payload.date ? previous.request_id : newSubmissionId();
     if (previous && previous.raw && previous.raw !== raw) stashFailedRaw(previous.raw);
     localStorage.setItem("sg_submission", JSON.stringify(payload));
   } catch (e) { payload.request_id = newSubmissionId(); }
@@ -901,10 +982,8 @@ $("btnProcess").onclick = function () {
       toast("本机保存失败，请保留原文并联网重试");
       return;
     }
-    if ($("inRaw").value === raw) { $("inRaw").value = ""; saveDraft(); }
+    clearSubmittedDraft(payload);
     try { localStorage.removeItem("sg_submission"); } catch (err) {}
-    try { localStorage.removeItem("sg_draft_cursor"); } catch (err) {}
-    if (typeof showPasteTitleBanner === "function") showPasteTitleBanner(null);
     btn.disabled = false;
     btn.textContent = "提交并处理";
     if (typeof syncWriterSubmitState === "function") syncWriterSubmitState(false);
@@ -921,13 +1000,10 @@ $("btnProcess").onclick = function () {
     return;
   }
   api("POST", "/api/process", payload).then(function (r) {
-    // User may have dictated another draft while the initial request was in flight.
-    if ($("inRaw").value === raw) { $("inRaw").value = ""; saveDraft(); }
+    if (!r || !r.jobId || r.jobId !== payload.request_id) throw new Error("未确认接收，请保留原文并重试");
+    clearSubmittedDraft(payload);
     try { localStorage.removeItem("sg_submission"); } catch (e) {}
-    try { localStorage.removeItem("sg_draft_cursor"); } catch (e) {}
-    if (typeof showPasteTitleBanner === "function") showPasteTitleBanner(null);
-    var pending = _pendingNew = { t0: Date.now() };
-    if (!_readingMode) renderLog();
+    var pending = _pendingNew = { t0: Date.now(), mode:mode, date:payload.date };
     if (typeof sgHaptic === "function") sgHaptic(14);
     function goToProgress() {
       if (_pendingNew !== pending || $("inRaw").value ||
@@ -967,7 +1043,7 @@ $("btnProcess").onclick = function () {
 var _selectedEntryId = null; // 当前选中的日志 id
 var _jumpToNew = false;      // 刚归档的新日志:自动定位并选中
 var _activeTab = {};         // 日志 id → 当前页签(整理/复盘/记忆/画像),重渲染不弹回
-var _pendingNew = null;      // 提交后正在处理的新日志:置顶骨架卡片,完成即填充
+var _pendingNew = null;      // 本次跟踪的整理任务及其原始时间、归档定位方式
 var _reprocessing = {};      // 日志 id → 正在重新分析的任务 id
 var _tlScrollTimer = null;   // 滑动停稳防抖定时器
 var _tlProgrammaticUntil = 0;// 程序滚动期间忽略回弹触发
@@ -1709,15 +1785,9 @@ function renderLog(opts) {
     return;
   }
 
-  var pendingHtml = "";
-  if (_pendingNew) {
-    pendingHtml = '<div class="card" id="pendingEntry" style="padding:12px 14px;display:flex;align-items:center;gap:10px">' +
-      '<span class="spin2"></span><div><b>正在整理刚才提交的日志</b>' +
-      '<div class="hint" id="pendStage">排队/处理中…</div></div></div>';
-  }
   if (!visibleEntries.length) {
     setReadingMode(false);
-    box.innerHTML = timelinePickerHtml() + pendingHtml;
+    box.innerHTML = timelinePickerHtml();
     bindTimelineTools();
     if (typeof bindMonthRailEvents === "function") bindMonthRailEvents();
     return;
@@ -1800,7 +1870,7 @@ function renderLog(opts) {
     : "";
 
   var isSingleCard = visibleEntries.length === 1 && !canLoadMore;
-  var h = timelinePickerHtml(selectedEntry) + pendingHtml + importBarHtml +
+  var h = timelinePickerHtml(selectedEntry) + importBarHtml +
     '<div class="tl-shell">' + tlHead +
       '<div class="tl-track' + (isSingleCard ? " single" : "") + '" id="tlTrack" role="tablist" aria-label="日志时间轴">' + cardsHtml + '</div>' +
     '</div>' +
@@ -2275,7 +2345,6 @@ function openEntryById(eid) {
   if (status) status.textContent = "";
   return api("GET", "/api/entries/" + encodeURIComponent(eid)).then(function (entry) {
     if (request !== _timelineRequest || _editingEntry !== null) return;
-    if ($("archiveNotice") && $("archiveNotice").dataset.entry === String(entry.id)) setArchiveNotice(null);
     _pinnedEntryIds[entry.id] = true;
     var existing = state.entries.findIndex(function (e) { return e.id === entry.id; });
     if (existing < 0) state.entries.push(entry);
@@ -2285,8 +2354,10 @@ function openEntryById(eid) {
     _jumpToNew = false;
     _selectedEntryId = entry.id;
     _activeTab[entry.id] = "整理";
+    if (typeof _timelineZoom !== "undefined") _timelineZoom = 1;
     switchPane("log");
     renderLog({ scrollToSelected: true, smoothScroll: true, animateReader: true });
+    if ($("archiveNotice") && $("archiveNotice").dataset.entry === String(entry.id)) setArchiveNotice(null);
     var el = document.querySelector(".tl-shell") || document.querySelector('.ecard[data-eid="' + entry.id + '"]');
     if (el && el.scrollIntoView) el.scrollIntoView({ block: "start" });
   }).catch(function (e) { toast(e.message); });
@@ -2381,10 +2452,11 @@ function renderJobs(jobs) {
       var jid = b.dataset.deleteJob;
       b.disabled = true;
       api("DELETE", "/api/jobs/" + encodeURIComponent(jid)).then(function () {
-        if (_poller && _poller.jid === jid) {
-          clearInterval(_poller.ival);
+        if ((_poller && _poller.jid === jid) || (_pendingNew && _pendingNew.id === jid)) {
+          if (_poller) clearInterval(_poller.ival);
           _poller = null;
           _pendingNew = null;
+          clearJobProgress();
           $("btnProcess").disabled = false;
           $("btnProcess").textContent = "提交并处理";
           if (typeof syncWriterSubmitState === "function") syncWriterSubmitState(false);
@@ -2410,9 +2482,17 @@ function renderJobs(jobs) {
     b.onclick = function () {
       var j = jobs.filter(function (x) { return x.id === b.dataset.restoreJob; })[0];
       var current = $('inRaw').value;
-      if (current.trim() && current !== j.raw) stashFailedRaw(current);
+      var stash = current.trim() && current !== j.raw;
+      if (stash && !stashFailedRaw(current)) {
+        toast("本机无法暂存当前草稿，已保留现有文字");
+        return;
+      }
       $('inRaw').value = j.raw; $('inMode').value = j.mode || ''; $('inDate').value = j.date || todayKey(); updateModeHint();
-      saveDraft(); $('inRaw').focus(); toast('原文已取回；原有草稿已暂存');
+      saveDraft();
+      if (typeof resetWriterHistory === "function") resetWriterHistory();
+      if (typeof setFocusWriter === "function") setFocusWriter(true);
+      $('inRaw').focus();
+      toast(stash ? '已取回原文，原有草稿已暂存' : '已取回原文');
     };
   });
   box.querySelectorAll('[data-retry-job]').forEach(function (b) {
@@ -2431,8 +2511,12 @@ function renderJobs(jobs) {
           pollReprocess(r.jobId, teid);
           return;
         }
-        if (retried && $('inRaw').value === retried.raw) { $('inRaw').value = ''; saveDraft(); }
-        _pendingNew = {t0: Date.now(), follow:true, selected:_selectedEntryId};
+        if (retried && b.dataset.status === 'failed') clearSubmittedDraft({raw:retried.raw,mode:retried.mode || "",date:retried.date || todayKey()});
+        if (!_pendingNew || _pendingNew.id !== r.jobId) {
+          _pendingNew = {t0: Date.now(), mode:retried && retried.mode, date:retried && retried.date};
+        }
+        _pendingNew.follow = true;
+        _pendingNew.selected = _selectedEntryId;
         renderLog();
         switchPane('log');
         window.scrollTo(0, 0);
@@ -2453,7 +2537,10 @@ function recoverSession() {
   restoreDraft();
   try {
     var j = JSON.parse(localStorage.getItem('sg_job') || 'null');
-    if (j && j.id && !_poller) { _pendingNew = {t0: Date.now()}; pollJob(j.id, null); }
+    if (j && j.id && !_poller) {
+      _pendingNew = {id:j.id, t0:j.t || Date.now(), mode:j.mode, date:j.date};
+      pollJob(j.id, null);
+    }
     var pending = JSON.parse(localStorage.getItem('sg_submission') || 'null');
     if (pending && pending.raw && !$('inRaw').value.trim()) {
       $('inRaw').value = pending.raw; $('inMode').value = pending.mode || ''; $('inDate').value = pending.date || todayKey(); updateModeHint(); saveDraft();
@@ -2779,20 +2866,27 @@ $('fileNoteImport').onchange = function (event) {
         if (!text.trim()) { toast('这个文件没有文字'); return; }
         if (text.indexOf('\u0000') !== -1) { toast('无法识别文本编码，请重新导出 TXT'); return; }
         var input = $('inRaw');
-        input.value = input.value + (input.value ? '\n\n' : '') + text;
+        var empty = !input.value.trim();
         var info = guessNoteDateInfo(file.name, text, file.lastModified);
         var dateEl = $('inDate');
-        if (dateEl && info.source !== '默认今天' && (!dateEl.value || dateEl.value === todayKey())) {
+        var useDate = empty && dateEl && info.source !== '默认今天' && (!dateEl.value || dateEl.value === todayKey());
+        if (useDate) {
           dateEl.value = info.date;
         }
-        saveDraft();
-        input.focus();
-        toast('文字已加入草稿' + (info.source !== '默认今天' ? ('（已自动识别日期 ' + info.date + '）') : '，请核对内容和日志日期后提交'));
+        if (typeof setFocusWriter === 'function') setFocusWriter(true);
+        if (typeof appendWriterText === 'function') appendWriterText(text);
+        else {
+          input.value += (input.value ? '\n\n' : '') + text;
+          saveDraft();
+          input.focus();
+        }
+        toast('文字已加入草稿' + (useDate ? ('（已自动识别日期 ' + info.date + '）') : '，可撤销'));
       } catch (e) { toast('导入失败，请确认文件为 TXT 文本'); }
     };
     reader.readAsArrayBuffer(file);
     return;
   }
+  if (typeof setFocusWriter === 'function') setFocusWriter(false);
   if (_batchItems.length + files.length > 50) {
     toast('单次最多导入 50 篇，请分批选择');
     files = files.slice(0, Math.max(0, 50 - _batchItems.length));

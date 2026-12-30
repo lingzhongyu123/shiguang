@@ -47,10 +47,125 @@ test('recovered raw is saved as draft before removing recovery slot',()=>{
   const {context:c,data,element:e}=harness();data.set('sg_failed_raw','可恢复原文');c.recoverSession();
   assert.equal(e('inRaw').value,'可恢复原文');assert.equal(data.get('sg_draft'),'可恢复原文');assert.ok(!data.has('sg_failed_raw'));
 });
-test('first-ever submission displays processing skeleton',()=>{
-  const {context:c,element:e}=harness();c._pendingNew={t0:1};c.renderLog();
-  assert.match(e('logList').innerHTML,/正在整理刚才提交的日志/);
+test('first-ever submission shows progress above the empty timeline',()=>{
+  const {context:c,element:e}=harness();
+  c.renderLog();
+  assert.match(e('logList').innerHTML,/还没有归档的日志/);
+  e('pendingEntry').hidden=true;
+  c.pollJob('first-job',null);
+  assert.equal(e('pendingEntry').hidden,false);
+  assert.match(e('pendStage').textContent,/等待整理/);
+  assert.match(e('pendHint').textContent,/原文已保存/);
   assert.doesNotMatch(e('logList').innerHTML,/还没有归档的日志/);
+});
+
+test('paste title uses current body, keeps whitespace and edits, and undo is per journal',async()=>{
+  const {context:c,element:e,data}=harness();
+  vm.runInContext(fs.readFileSync('static/writer.js','utf8'),c);
+  const f=e('inRaw');
+  const text='暮色\n  今天沿着湖边慢慢地走，碰到一只白色的小猫。以前来这里跑步时，从来没有注意到它。\n\n\n';
+  c.navigator={clipboard:{readText:async()=>text}};
+  await c.pasteIntoWriter();
+  f.value+='  刚加的一句。  ';
+  const edited=f.value;
+  e('btnPasteApplyTitle').onclick();
+  assert.equal(data.get('sg_draft'),'# '+edited.replace('\n','\n\n'));
+  c.applyWriterHistory(-1);
+  assert.equal(f.value,edited);
+  c.showPasteTitleBanner(c.detectPastedTitle(edited));
+  f.value='修改过的'+edited;
+  e('btnPasteApplyTitle').onclick();
+  assert.equal(f.value,'修改过的'+edited);
+  e('inDate').value='2026-01-03';
+  c.clearSubmittedDraft({raw:f.value,date:'2026-01-03',mode:''});
+  assert.equal(e('inDate').value,c.todayKey());
+  f.value='第二篇尚未触发延迟快照';
+  assert.equal(c.applyWriterHistory(-1),true);
+  assert.equal(f.value,'');
+  assert.equal(c.applyWriterHistory(-1),false);
+  assert.equal(c.applyWriterHistory(1),true);
+  assert.equal(f.value,'第二篇尚未触发延迟快照');
+});
+
+test('closing writer invalidates a pending clipboard permission request',async()=>{
+  const {context:c,element:e}=harness();
+  vm.runInContext(fs.readFileSync('static/writer.js','utf8'),c);
+  let accept;
+  c.navigator={clipboard:{readText:()=>new Promise(resolve=>{accept=resolve})}};
+  const op=c.pasteIntoWriter();
+  c.cancelWriterPaste();
+  e('inRaw').value='新草稿';
+  accept('迟到的粘贴');
+  await op;
+  assert.equal(e('inRaw').value,'新草稿');
+  assert.equal(e('btnWriterPaste').disabled,false);
+});
+
+test('missing or unrelated job receipt preserves exact draft, retry id, and edits in flight',async()=>{
+  const {context:c,data,element:e}=harness();
+  const sent=[];
+  let resolve;
+  c.api=(_method,path,body)=>{
+    if(path!=='/api/process')return Promise.resolve([]);
+    sent.push(body.request_id);
+    return new Promise(r=>{resolve=r});
+  };
+  const raw='  今天听到了新的想法。 \n';
+  e('inRaw').value=raw;
+  e('inDate').value='2026-06-19';
+  for (const receipt of [{},{jobId:'wrong'}]) {
+    e('btnProcess').onclick();
+    resolve(receipt);
+    await new Promise(r=>setImmediate(r));
+    assert.equal(e('inRaw').value,raw);
+    assert.equal(data.get('sg_draft'),raw);
+    assert.equal(JSON.parse(data.get('sg_submission')).request_id,sent[0]);
+    assert.equal(data.has('sg_job'),false);
+  }
+  e('btnProcess').onclick();
+  e('inRaw').value='正在写另一篇';
+  c.saveDraft();
+  resolve({jobId:sent[0]});
+  await new Promise(r=>setImmediate(r));
+  assert.equal(new Set(sent).size,1);
+  assert.equal(data.get('sg_draft'),'正在写另一篇');
+  assert.equal(data.has('sg_submission'),false);
+  assert.equal(JSON.parse(data.get('sg_job')).id,sent[0]);
+});
+
+test('reopening resumes progress immediately, reconnect only reads the same job',async()=>{
+  const start=Date.now()-75000;
+  const {context:c,data,element:e}=harness({data:[['sg_job',JSON.stringify({id:'j42',t:start})]]});
+  c._authenticated=true;
+  let calls=0, offline=true, wrongMethod=false;
+  const tick=()=>new Promise(resolve=>setImmediate(resolve));
+  c.api=async(method,url)=>{
+    if (method!=='GET') wrongMethod=true;
+    if (url==='/api/jobs') return [];
+    assert.equal(url,'/api/jobs/j42');
+    calls++;
+    if (offline) throw new Error('offline');
+    return {status:'running',stage:'generating',preview:'正在生成的正文'};
+  };
+  c.recoverSession();
+  await tick();
+  assert.equal(calls,1);
+  for (let i=0;i<2;i++) {c._poller.check();await tick()}
+  assert.equal(c._poller,null);
+  assert.equal(e('btnReconnectJob').hidden,false);
+  offline=false;
+  e('btnReconnectJob').onclick();
+  await tick();
+  assert.equal(wrongMethod,false);
+  assert.equal(calls,4);
+  assert.equal(JSON.parse(data.get('sg_job')).t,start);
+  assert.equal(e('btnReconnectJob').hidden,true);
+  assert.equal(e('pendPreview').textContent,'正在生成的正文');
+  e('pendDraft').open=false;
+  c.renderLog();
+  c._poller.check();
+  await tick();
+  assert.equal(e('pendDraft').open,false);
 });
 test('background refresh does not overwrite unsaved profile',()=>{
   const {context:c,element:e}=harness();e('profileEdit').value='我的编辑';c._profileDirty=true;c.renderProfile();

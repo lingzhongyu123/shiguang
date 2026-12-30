@@ -6,6 +6,8 @@ var _writerHistIdx = -1;
 var _writerHistTimer = null;
 var _writerApplyingHist = false;
 var _pendingPasteTitle = null;
+var _writerLayoutFrame = 0;
+var _pasteRequest = 0;
 
 var MODE_SHORT_LABELS = {
   "": "日常复盘",
@@ -28,7 +30,7 @@ function formatWriterDateLabel(ymd) {
   return label;
 }
 
-function syncWriterChrome() {
+function syncWriterChrome(length) {
   var rawEl = $("inRaw");
   var dateEl = $("inDate");
   var modeEl = $("inMode");
@@ -50,7 +52,8 @@ function syncWriterChrome() {
   var draftBrief = $("draftBrief");
   if (draftBrief) {
     draftBrief.hidden = !trimmed;
-    draftBrief.textContent = trimmed ? formatWriterDateLabel(dateEl.value) + " · " + Array.from(raw).length + " 字" : "";
+    draftBrief.textContent = trimmed ? formatWriterDateLabel(dateEl.value) + " · " +
+      (typeof length === "number" ? length : Array.from(raw).length) + " 字" : "";
   }
   var action = $("btnWriteFocus");
   var actionLabel = action && action.querySelector("span");
@@ -73,6 +76,40 @@ function syncWriterChrome() {
     }
   }
   syncUndoRedoButtons();
+  scheduleWriterLayout();
+}
+
+function scheduleWriterLayout() {
+  if (_writerLayoutFrame || typeof requestAnimationFrame !== "function") return;
+  _writerLayoutFrame = requestAnimationFrame(function () {
+    _writerLayoutFrame = 0;
+    var field = $("inRaw");
+    if (!field || !field.clientHeight) return;
+    var jumps = $("writerJumps");
+    // 固定元数据行高度，避免按钮显隐反复改变输入区高度。
+    jumps.hidden = !field.value || field.scrollHeight <= field.clientHeight + 3 || !$("modeHint").hidden;
+    $("btnDraftStart").disabled = field.scrollTop <= 1 && field.selectionEnd === 0;
+    $("btnDraftEnd").disabled = field.scrollTop + field.clientHeight >= field.scrollHeight - 1 && field.selectionStart === field.value.length;
+  });
+}
+
+function moveWriterCaret(end) {
+  var field = $("inRaw");
+  var pos = end ? field.value.length : 0;
+  field.focus({preventScroll:true});
+  field.setSelectionRange(pos, pos);
+  field.scrollTop = end ? field.scrollHeight : 0;
+  saveWriterCursor();
+  scheduleWriterLayout();
+}
+
+function resetWriterHistory() {
+  clearTimeout(_writerHistTimer);
+  _writerHistory = [];
+  _writerHistIdx = -1;
+  cancelWriterPaste();
+  showPasteTitleBanner(null);
+  pushWriterSnapshot(true);
 }
 
 function pushWriterSnapshot(force) {
@@ -99,11 +136,15 @@ function pushWriterSnapshot(force) {
 function syncUndoRedoButtons() {
   var undoBtn = $("btnWriteUndo");
   var redoBtn = $("btnWriteRedo");
-  if (undoBtn) undoBtn.disabled = _writerHistIdx <= 0;
-  if (redoBtn) redoBtn.disabled = _writerHistIdx < 0 || _writerHistIdx >= _writerHistory.length - 1;
+  var snap = _writerHistory[_writerHistIdx];
+  var dirty = snap && snap.value !== $("inRaw").value;
+  if (undoBtn) undoBtn.disabled = !dirty && _writerHistIdx <= 0;
+  if (redoBtn) redoBtn.disabled = !!dirty || _writerHistIdx < 0 || _writerHistIdx >= _writerHistory.length - 1;
 }
 
 function applyWriterHistory(delta) {
+  clearTimeout(_writerHistTimer);
+  pushWriterSnapshot(true);
   var next = _writerHistIdx + delta;
   if (next < 0 || next >= _writerHistory.length) return false;
   var field = $("inRaw");
@@ -117,19 +158,20 @@ function applyWriterHistory(delta) {
     field.setSelectionRange(pos, pos);
   } catch (e) {}
   _writerApplyingHist = false;
+  showPasteTitleBanner(null);
   saveDraft();
-  syncWriterChrome();
+  saveWriterCursor();
   field.focus({ preventScroll: true });
   return true;
 }
 
 function saveWriterCursor() {
   var field = $("inRaw");
-  if (!field) return;
+  if (!field || field.clientHeight === 0) return;
   try {
     var start = typeof field.selectionStart === "number" ? field.selectionStart : field.value.length;
     var end = typeof field.selectionEnd === "number" ? field.selectionEnd : start;
-    localStorage.setItem("sg_draft_cursor", JSON.stringify({ start: start, end: end, len: field.value.length }));
+    localStorage.setItem("sg_draft_cursor", JSON.stringify({ start: start, end: end, len: field.value.length, y: field.scrollTop }));
   } catch (e) {}
 }
 
@@ -140,6 +182,7 @@ function restoreWriterCursor() {
     var cur = JSON.parse(localStorage.getItem("sg_draft_cursor") || "null");
     if (cur && typeof cur.start === "number" && cur.len === field.value.length) {
       field.setSelectionRange(cur.start, typeof cur.end === "number" ? cur.end : cur.start);
+      if (typeof cur.y === "number") field.scrollTop = cur.y;
       return;
     }
     var end = field.value.length;
@@ -148,28 +191,66 @@ function restoreWriterCursor() {
 }
 
 function detectPastedTitle(text) {
-  var cleaned = String(text || "").replace(/\r\n/g, "\n").replace(/\r/g, "\n").trim();
-  if (cleaned.length < 40) return null;
-  var lines = cleaned.split("\n").map(function (l) { return l.trim(); });
-  if (lines.length < 2) return null;
-  var first = lines[0];
+  var source = String(text || "");
+  var line = /^(\s*)([^\r\n]+)(\r\n?|\n)/.exec(source);
+  if (!line || source.trim().length < 40) return null;
+  var first = line[2].trim();
   if (!first || first.length > 28 || /^#+\s/.test(first) || /[。！？!?，,;；:：]$/.test(first)) return null;
-  var rest = lines.slice(1).join("\n").trim();
-  if (rest.length < 20) return null;
-  return { title: first, formatted: "# " + first + "\n\n" + rest };
+  var rest = source.slice(line[0].length);
+  if (rest.trim().length < 20) return null;
+  var gap = /^[ \t]*(?:\r\n?|\n)/.test(rest) ? "" : line[3];
+  return { title:first, formatted:line[1] + "# " + line[2] + line[3] + gap + rest };
 }
 
 function showPasteTitleBanner(candidate) {
   var bar = $("pasteAssistBar");
   var textEl = $("pasteAssistText");
   if (!bar || !textEl) return;
-  _pendingPasteTitle = candidate;
+  _pendingPasteTitle = candidate && candidate.title;
   if (!candidate) {
     bar.hidden = true;
     return;
   }
-  textEl.textContent = "识别到首行标题「" + candidate.title + "」";
+  textEl.textContent = "首行 · " + candidate.title;
   bar.hidden = false;
+}
+
+function cancelWriterPaste() {
+  ++_pasteRequest;
+  if ($("btnWriterPaste")) $("btnWriterPaste").disabled = false;
+}
+
+function appendWriterText(text) {
+  var field = $("inRaw");
+  var empty = !field.value.trim();
+  clearTimeout(_writerHistTimer);
+  pushWriterSnapshot(true);
+  field.value += (field.value ? "\n\n" : "") + text;
+  if (empty) showPasteTitleBanner(detectPastedTitle(field.value));
+  moveWriterCaret(true);
+  pushWriterSnapshot(true);
+  saveDraft();
+}
+
+async function pasteIntoWriter() {
+  var field = $("inRaw");
+  var button = $("btnWriterPaste");
+  var ticket = ++_pasteRequest;
+  button.disabled = true;
+  try {
+    var text = await navigator.clipboard.readText();
+    if (ticket !== _pasteRequest) return;
+    if (!text.trim()) { toast("剪贴板里没有文字"); return; }
+    var append = !!field.value;
+    appendWriterText(text);
+    if (append) toast("已追加到末尾，可撤销");
+  } catch (e) {
+    if (ticket !== _pasteRequest) return;
+    moveWriterCaret(true);
+    toast("请长按输入框，选择「粘贴」");
+  } finally {
+    if (ticket === _pasteRequest) button.disabled = false;
+  }
 }
 
 function rememberLastMode(mode) {
@@ -219,36 +300,43 @@ function flashWriterSuccess() {
 
   if (field) {
     pushWriterSnapshot(true);
-    field.addEventListener("input", function () {
+    var pastePending = false;
+    field.addEventListener("input", function (e) {
       if (_writerApplyingHist) return;
       clearTimeout(_writerHistTimer);
-      _writerHistTimer = setTimeout(function () { pushWriterSnapshot(true); }, 320);
-      saveWriterCursor();
-      syncWriterChrome();
-    });
-    ["keyup", "click", "select", "blur"].forEach(function (ev) {
-      field.addEventListener(ev, saveWriterCursor);
-    });
-    field.addEventListener("paste", function (e) {
-      var clip = e.clipboardData && e.clipboardData.getData ? e.clipboardData.getData("text/plain") : "";
-      if (!clip) return;
-      // 如果当前为空或即将粘贴一整段外部文字，顺便识别首行标题（不擅自改动原文，由用户一键决定）
-      if (!field.value.trim()) {
-        var normalized = clip.replace(/\r\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
-        var cand = detectPastedTitle(normalized);
-        if (cand) setTimeout(function () { showPasteTitleBanner(cand); }, 60);
+      if (pastePending && (!e.inputType || e.inputType === "insertFromPaste")) {
+        showPasteTitleBanner(detectPastedTitle(field.value));
+        pushWriterSnapshot(true);
+      } else {
+        _writerHistTimer = setTimeout(function () { pushWriterSnapshot(true); }, 320);
       }
-      setTimeout(function () { pushWriterSnapshot(true); syncWriterChrome(); }, 30);
+      pastePending = false;
+      if (_pendingPasteTitle && field.value.trimStart().split("\n", 1)[0].trim() !== _pendingPasteTitle) {
+        showPasteTitleBanner(null);
+      }
+      saveWriterCursor();
+    });
+    field.addEventListener("scroll", scheduleWriterLayout, {passive:true});
+    if (typeof ResizeObserver !== "undefined") new ResizeObserver(scheduleWriterLayout).observe(field);
+    ["keyup", "click", "select", "blur"].forEach(function (ev) {
+      field.addEventListener(ev, function () { saveWriterCursor(); scheduleWriterLayout(); });
+    });
+    if (document.addEventListener) document.addEventListener("visibilitychange", function () {
+      if (document.hidden) saveWriterCursor();
+    });
+    if (window.addEventListener) window.addEventListener("pagehide", saveWriterCursor);
+    field.addEventListener("paste", function () {
+      pushWriterSnapshot(true);
+      pastePending = !field.value.trim();
     });
   }
+  $("btnWriterPaste").onclick = pasteIntoWriter;
+  $("btnDraftStart").onclick = function () { moveWriterCaret(false); };
+  $("btnDraftEnd").onclick = function () { moveWriterCaret(true); };
 
-  if (dateEl) {
-    dateEl.addEventListener("change", syncWriterChrome);
-  }
   if (modeEl) {
     modeEl.addEventListener("change", function () {
       rememberLastMode(modeEl.value);
-      syncWriterChrome();
     });
   }
 
@@ -275,13 +363,6 @@ function flashWriterSuccess() {
       if ($("fileNoteImport")) $("fileNoteImport").click();
     };
   }
-  if ($("fileNoteImport")) {
-    $("fileNoteImport").addEventListener("change", function () {
-      if (this.files && this.files.length && typeof setFocusWriter === "function") {
-        setFocusWriter(false);
-      }
-    });
-  }
 
   var undoBtn = $("btnWriteUndo");
   if (undoBtn) undoBtn.onclick = function () { applyWriterHistory(-1); };
@@ -299,11 +380,24 @@ function flashWriterSuccess() {
   if (applyTitleBtn) {
     applyTitleBtn.onclick = function () {
       if (!_pendingPasteTitle || !field) return;
+      var current = detectPastedTitle(field.value);
+      if (!current || current.title !== _pendingPasteTitle) {
+        showPasteTitleBanner(null);
+        return;
+      }
+      var y = field.scrollTop;
+      var pos = field.selectionStart;
+      var before = field.value;
       pushWriterSnapshot(true);
-      field.value = _pendingPasteTitle.formatted;
+      field.value = current.formatted;
+      var offset = pos > before.indexOf("\n", before.indexOf(current.title)) ?
+        field.value.length - before.length : (pos >= before.indexOf(current.title) ? 2 : 0);
+      field.focus({preventScroll:true});
+      field.setSelectionRange(pos + offset, pos + offset);
+      field.scrollTop = y;
       pushWriterSnapshot(true);
       saveDraft();
-      syncWriterChrome();
+      saveWriterCursor();
       showPasteTitleBanner(null);
       toast("已将首行设为标题");
     };

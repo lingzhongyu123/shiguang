@@ -21,7 +21,7 @@
 <link rel="stylesheet" href="/growth.css?v=1">
 <link rel="stylesheet" href="/offline.css?v=1">
 <link rel="stylesheet" href="/appearance.css?v=1">
-<link rel="stylesheet" href="/folio.css?v=2">
+<link rel="stylesheet" href="/folio.css?v=3">
 <link rel="stylesheet" href="/pocket.css?v=2">
 </head>
 <body data-pane="record">
@@ -146,15 +146,23 @@
       <div class="paste-assist" id="pasteAssistBar" hidden>
         <span id="pasteAssistText"></span>
         <button type="button" class="btn small" id="btnPasteApplyTitle">设为标题</button>
-        <button type="button" class="btn ghost small" id="btnPasteDismiss">原样保留</button>
+        <button type="button" class="btn ghost small" id="btnPasteDismiss" aria-label="保留原样，关闭标题提示">✕</button>
       </div>
       <textarea id="inRaw" rows="4" inputmode="text" placeholder="今天，想记住什么？"></textarea>
       <div class="writer-meta">
+        <div class="writer-jumps" id="writerJumps" hidden>
+          <button type="button" id="btnDraftStart" aria-label="跳到草稿开头">↑ 开头</button>
+          <button type="button" id="btnDraftEnd" aria-label="跳到草稿末尾">↓ 末尾</button>
+        </div>
         <p class="hint" id="modeHint" hidden></p>
         <span id="draftStatus"></span>
       </div>
       <div class="writer-toolbar" role="toolbar" aria-label="写作快捷工具">
         <button type="button" class="writer-tool-btn" id="btnVoice" aria-label="语音输入" title="语音输入"><span class="sr-only">语音输入</span></button>
+        <button type="button" class="writer-tool-btn" id="btnWriterPaste" aria-label="粘贴到草稿末尾" title="从剪贴板追加文字">
+          <svg class="app-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linejoin="round" stroke-linecap="round" stroke-width="1.7"><rect x="8" y="3" width="8" height="4.5" rx="1.6"/><path d="M8 5H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2M9 12h6m-6 4h4"/></svg>
+          <span>粘贴</span>
+        </button>
         <button type="button" class="writer-tool-btn" id="btnWriterImport" aria-label="导入文字" title="导入文字"></button>
         <button type="button" class="writer-tool-btn" id="btnWriteUndo" aria-label="撤销" title="撤销" disabled></button>
         <button type="button" class="writer-tool-btn" id="btnWriteRedo" aria-label="重做" title="重做" disabled></button>
@@ -236,6 +244,22 @@
 
 <!-- 日志 -->
 <section id="pane-log" class="pane" hidden>
+  <section class="card" id="pendingEntry" aria-label="日记处理进度" hidden>
+    <div class="pend-head">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9l-6-6zm0 0v6h6M8 14l3 3 5-5"/></svg>
+      <strong id="pendStage" role="status">原文已保存</strong>
+      <span id="pendTime"></span>
+    </div>
+    <div class="pend-steps" aria-hidden="true"><i></i><i></i><i></i></div>
+    <div class="pend-foot">
+      <span id="pendHint">可以先离开，整理好后回来读。</span>
+      <button type="button" id="btnReconnectJob" hidden>重新连接</button>
+    </div>
+    <details id="pendDraft" hidden>
+      <summary>正文预览<span id="pendCount"></span></summary>
+      <div id="pendPreview" tabindex="0"></div>
+    </details>
+  </section>
   <button id="archiveNotice" type="button" hidden>
     <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M5 3h14v18l-7-4-7 4zM9 10l2 2 4-5"/></svg>
     <span>日记已整理好</span><strong>查看日记</strong>
@@ -640,11 +664,11 @@
 </dialog>
 <input type="file" id="fileImport" accept=".json" hidden>
 
-<script src="/app.js?v=61"></script>
+<script src="/app.js?v=62"></script>
 <script src="/offline.js?v=2"></script>
 <script src="/appearance.js?v=1"></script>
 <script src="/scenery.js?v=4"></script>
-<script src="/writer.js?v=3"></script>
+<script src="/writer.js?v=4"></script>
 <script src="/motion.js?v=2"></script>
 <script src="/jots.js?v=2"></script>
 <script src="/explore.js?v=3"></script>
@@ -652,7 +676,7 @@
 <script src="/reader.js?v=5"></script>
 <script src="/reflections.js?v=8"></script>
 <script src="/native.js?v=2"></script>
-<script src="/shell.js?v=6"></script>
+<script src="/shell.js?v=7"></script>
 <script src="/pocket.js?v=2"></script>
 </body>
 </html>
