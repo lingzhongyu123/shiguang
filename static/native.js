@@ -31,6 +31,7 @@ function openCardActionSheet(eid) {
     $("cardSheetTitle").textContent = String(entry.date || "").slice(0, 10) + " · " + entryTitle(entry).slice(0, 22);
   }
   sheet.hidden = false;
+  if ($("cardActionScrim")) $("cardActionScrim").hidden = false;
   if (typeof sgHaptic === "function") sgHaptic(14);
 }
 
@@ -38,6 +39,7 @@ function closeCardActionSheet() {
   var sheet = $("cardActionSheet");
   if (!sheet || sheet.hidden) return false;
   sheet.hidden = true;
+  if ($("cardActionScrim")) $("cardActionScrim").hidden = true;
   _activeCardSheetEntryId = null;
   return true;
 }
@@ -182,6 +184,12 @@ function pushBackSentinel() {
   initPullToRefresh();
 
   if ($("btnCardSheetClose")) $("btnCardSheetClose").onclick = closeCardActionSheet;
+  if ($("cardActionScrim")) {
+    $("cardActionScrim").onclick = function () {
+      if (typeof closeCardActionSheet === "function") closeCardActionSheet();
+      if (typeof closeSentenceSheet === "function") closeSentenceSheet();
+    };
+  }
   if ($("btnCardSheetRead")) {
     $("btnCardSheetRead").onclick = function () {
       var id = _activeCardSheetEntryId;

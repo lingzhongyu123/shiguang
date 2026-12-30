@@ -19,6 +19,7 @@ body:not([data-pane="record"]) .folio-mark { display: none; }
 #navTabs .nav-indicator { border-radius: 18px; }
 #navTabs .app-icon { width: 21px; height: 21px; }
 #app .pane > .card, #app .tl-shell { box-shadow: var(--folio-shadow); }
+#app { padding-bottom: calc(108px + var(--safe-bottom)); }
 body:not(.writing-open) #app #pane-record > .card { margin-bottom: 12px; }
 #scenerySpacer {
   min-height: clamp(60px, calc(100dvh - 701px - var(--safe-top) - var(--safe-bottom)), 26dvh);
@@ -301,9 +302,6 @@ body:not(.writing-open) #app #pane-record #quickNotesFold { margin-bottom: 0; bo
   #writerEntry .writer-entry-btn { gap: 3px; font-size: 12px; }
   #writerEntry .writer-prompt-title { font-size: 16px; }
   .folio-hills { width: 34%; }
-  #app #pane-record #revisitCard { padding-inline: 15px; }
-  #revisitCard .revisit-seg button { padding-inline: 10px; }
-  #revisitCard .revisit-seg button[aria-pressed="true"] { font-size: 19px; }
   #logList .tl-zoom-btn { min-width: 27px; padding-inline: 6px; }
 }
 @media (max-height: 740px) {

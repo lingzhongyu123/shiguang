@@ -182,13 +182,15 @@
   // 原生模态框在普通隐私遮罩之上，切到后台时先收起，保留下面的阅读位置。
   document.addEventListener("visibilitychange", function () {
     if (document.hidden && typeof _privacyCurtainOpen !== "undefined" && _privacyCurtainOpen) {
-      if (source && source.open) source.close();
-      if ($("storyDirectory") && $("storyDirectory").open) $("storyDirectory").close();
+      ["sourceSheet", "storyDirectory", "futureLettersDialog", "coverPickerDialog"].forEach(function (id) {
+        var d = $(id);
+        if (d && d.open && d.close) d.close();
+      });
     }
   });
 
   // 只在把手上跟随拖动，面板中的滑块、正文滚动仍由浏览器处理。
-  ["appMenu", "appearanceDialog", "writerModes", "sourceSheet", "storyDirectory"].forEach(function (id) {
+  ["appMenu", "appearanceDialog", "writerModes", "sourceSheet", "storyDirectory", "futureLettersDialog", "coverPickerDialog"].forEach(function (id) {
     var dialog = $(id);
     if (!dialog) return;
     var grip = dialog.querySelector(".sheet-handle");

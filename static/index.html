@@ -11,18 +11,18 @@
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="apple-touch-icon" href="/icon192.png">
 <link rel="icon" type="image/png" href="/icon192.png">
-<link rel="stylesheet" href="/style.css?v=39">
+<link rel="stylesheet" href="/style.css?v=40">
 <link rel="stylesheet" href="/reflections.css?v=5">
 <link rel="stylesheet" href="/profile-history.css?v=1">
 <link rel="stylesheet" href="/shell.css?v=3">
 <link rel="stylesheet" href="/reader.css?v=2">
-<link rel="stylesheet" href="/jots.css?v=1">
-<link rel="stylesheet" href="/explore.css?v=2">
+<link rel="stylesheet" href="/jots.css?v=2">
+<link rel="stylesheet" href="/explore.css?v=3">
 <link rel="stylesheet" href="/growth.css?v=1">
 <link rel="stylesheet" href="/offline.css?v=1">
-<link rel="stylesheet" href="/appearance.css?v=1">
-<link rel="stylesheet" href="/folio.css?v=3">
-<link rel="stylesheet" href="/pocket.css?v=2">
+<link rel="stylesheet" href="/appearance.css?v=2">
+<link rel="stylesheet" href="/folio.css?v=4">
+<link rel="stylesheet" href="/pocket.css?v=3">
 </head>
 <body data-pane="record">
 <div id="sceneryStage" aria-hidden="true">
@@ -442,18 +442,18 @@
 
 <!-- 画像 -->
 <section id="pane-profile" class="pane" hidden>
-  <div class="card" style="padding:13px 16px;display:flex;flex-direction:column;gap:10px">
-    <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
-      <div>
-        <strong style="font-size:15px">拾光的理解修正</strong>
-        <div class="hint" style="margin:2px 0 0">对照近期真实记录，主动检查 AI 之前对你的理解是否过于简单。</div>
+  <div class="card profile-quick-card">
+    <div class="profile-quick-row">
+      <div class="profile-quick-text">
+        <strong>拾光的理解修正</strong>
+        <div class="hint">对照近期记录，检查过去的理解是否过于简单</div>
       </div>
       <button type="button" class="btn ghost small" id="btnProfileSelfCheck">重新审视 →</button>
     </div>
-    <div style="border-top:1px solid var(--line);padding-top:10px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
-      <div>
-        <strong style="font-size:15px">写给未来自己的信</strong>
-        <div class="hint" style="margin:2px 0 0">封存此刻的想法，到期开启并与后来的经历对照。<span id="profileLettersCount" style="margin-left:6px;color:var(--accent)"></span></div>
+    <div class="profile-quick-row">
+      <div class="profile-quick-text">
+        <strong>写给未来自己的信</strong>
+        <div class="hint">封存此刻想法，到期对照经历<span id="profileLettersCount" style="margin-left:6px;color:var(--accent)"></span></div>
       </div>
       <button type="button" class="btn ghost small" id="btnOpenFutureLetters">写信 / 拆信 →</button>
     </div>
@@ -513,33 +513,37 @@
 </div>
 <dialog id="coverPickerDialog" class="sg-dialog" aria-label="更换日记封面">
   <div class="sheet-handle" aria-hidden="true"></div>
-  <div class="row" style="justify-content:space-between;align-items:center">
-    <h2 style="margin:0;font-size:18px">更换这篇日记的风景封面</h2>
+  <div class="row sheet-title">
+    <h2>更换这篇日记的风景封面</h2>
     <button type="button" class="btn ghost small" id="btnCloseCoverPicker">关闭</button>
   </div>
   <div class="cover-grid" id="coverPickerGrid"></div>
 </dialog>
 <dialog id="futureLettersDialog" class="sg-dialog" aria-label="写给未来自己的信">
   <div class="sheet-handle" aria-hidden="true"></div>
-  <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:10px">
-    <h2 style="margin:0;font-size:18px">写给未来自己的信</h2>
+  <div class="row sheet-title">
+    <h2>写给未来自己的信</h2>
     <button type="button" class="btn ghost small" id="btnCloseFutureLetters">关闭</button>
   </div>
-  <input type="hidden" id="flSourceId">
-  <input type="text" id="flTitle" maxlength="120" placeholder="信件标题（选填）" style="width:100%;margin-bottom:8px">
-  <textarea id="flContent" rows="4" placeholder="写下此刻想对未来的自己说的话、期待或疑问…" style="width:100%"></textarea>
-  <div class="fl-presets">
-    <button type="button" class="btn ghost small" data-fl-preset="1m">一个月后</button>
-    <button type="button" class="btn ghost small" data-fl-preset="6m">半年后</button>
-    <button type="button" class="btn ghost small" data-fl-preset="1y">一年后</button>
-    <button type="button" class="btn ghost small" data-fl-preset="grad">毕业时</button>
-  </div>
-  <div class="row" style="justify-content:space-between;align-items:center;gap:8px;margin-bottom:12px">
-    <label class="hint" for="flOpenDate" style="margin:0">开启日期：<input type="date" id="flOpenDate" style="margin-left:6px"></label>
-    <button type="button" class="btn small" id="btnFlSave">封存这封信</button>
-  </div>
+  <details id="flComposeFold" class="fl-compose-fold" open>
+    <summary>写一封新信给未来的自己</summary>
+    <input type="hidden" id="flSourceId">
+    <input type="text" id="flTitle" maxlength="120" placeholder="信件标题（选填）" style="width:100%;margin-bottom:8px">
+    <textarea id="flContent" rows="4" placeholder="写下此刻想对未来的自己说的话、期待或疑问…" style="width:100%"></textarea>
+    <div class="fl-presets">
+      <button type="button" class="btn ghost small" data-fl-preset="1m">一个月后</button>
+      <button type="button" class="btn ghost small" data-fl-preset="6m">半年后</button>
+      <button type="button" class="btn ghost small" data-fl-preset="1y">一年后</button>
+      <button type="button" class="btn ghost small" data-fl-preset="grad">毕业时</button>
+    </div>
+    <div class="fl-submit-row">
+      <label class="fl-date-wrap" for="flOpenDate">开启日<input type="date" id="flOpenDate"></label>
+      <button type="button" class="btn small" id="btnFlSave">封存这封信</button>
+    </div>
+  </details>
   <div id="flList"></div>
 </dialog>
+<div class="sheet-scrim" id="cardActionScrim" hidden></div>
 <div class="card-action-sheet" id="cardActionSheet" role="dialog" aria-label="日记快捷操作" hidden>
   <div class="row" style="justify-content:space-between;align-items:center">
     <strong id="cardSheetTitle" style="font-size:15px">日记操作</strong>
@@ -666,17 +670,17 @@
 
 <script src="/app.js?v=62"></script>
 <script src="/offline.js?v=2"></script>
-<script src="/appearance.js?v=1"></script>
+<script src="/appearance.js?v=3"></script>
 <script src="/scenery.js?v=4"></script>
 <script src="/writer.js?v=4"></script>
 <script src="/motion.js?v=2"></script>
-<script src="/jots.js?v=2"></script>
-<script src="/explore.js?v=3"></script>
+<script src="/jots.js?v=3"></script>
+<script src="/explore.js?v=4"></script>
 <script src="/growth.js?v=3"></script>
 <script src="/reader.js?v=5"></script>
 <script src="/reflections.js?v=8"></script>
-<script src="/native.js?v=2"></script>
+<script src="/native.js?v=4"></script>
 <script src="/shell.js?v=7"></script>
-<script src="/pocket.js?v=2"></script>
+<script src="/pocket.js?v=3"></script>
 </body>
 </html>

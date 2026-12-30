@@ -71,6 +71,8 @@ function openCoverPicker(eid) {
   });
   if (dlg.showModal) dlg.showModal();
   else dlg.setAttribute("open", "");
+  var activeOpt = grid.querySelector && grid.querySelector(".cover-opt.is-active");
+  if (activeOpt && activeOpt.scrollIntoView) activeOpt.scrollIntoView({ block: "center" });
 }
 
 function closeCoverPicker() {
@@ -360,9 +362,18 @@ function openFutureLettersDialog(focusLetterId, sourceEntry) {
     $("flSourceId").value = "";
   }
   if (!$("flOpenDate").value) $("flOpenDate").value = futurePresetDate("1m");
+  var fold = $("flComposeFold");
+  if (fold) {
+    var hasLetters = Array.isArray(state.futureLetters) && state.futureLetters.length > 0;
+    fold.open = !focusLetterId && (!!sourceEntry || !hasLetters);
+  }
   renderFutureLettersList(focusLetterId);
   if (dlg.showModal) dlg.showModal();
   else dlg.setAttribute("open", "");
+  if (focusLetterId && dlg.querySelector) {
+    var focused = dlg.querySelector('[data-fl-id="' + focusLetterId + '"]');
+    if (focused && focused.scrollIntoView) focused.scrollIntoView({ block: "start" });
+  }
 }
 
 function closeFutureLettersDialog() {

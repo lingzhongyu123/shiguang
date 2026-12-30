@@ -54,7 +54,18 @@
 .jot-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 4px; }
 .jot-time { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .jot-text { font-size: 14.5px; line-height: 1.65; white-space: pre-wrap; color: var(--fg); }
-.jot-actions { display: flex; align-items: center; justify-content: flex-end; gap: 6px; margin-top: 6px; }
+.jot-actions { display: flex; align-items: center; justify-content: flex-end; gap: 10px; margin-top: 8px; padding-top: 6px; border-top: 1px solid var(--folio-line, var(--line)); }
+.jot-actions .btn {
+  background: transparent !important;
+  border: 0 !important;
+  color: var(--accent);
+  padding: 4px 4px;
+  min-height: 30px;
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.jot-actions .btn.jot-del-btn { color: var(--muted); }
 .jot-del-btn { color: var(--pending); }
 
 .writer-jots-bar {
@@ -83,7 +94,7 @@
   left: 50%;
   bottom: calc(14px + var(--safe-bottom));
   transform: translateX(-50%);
-  z-index: 42;
+  z-index: 262;
   width: min(460px, calc(100vw - 24px));
   padding: 14px 16px 16px;
   border-radius: 22px;
@@ -178,11 +189,30 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  flex-wrap: wrap;
-  margin-top: 8px;
+  flex-wrap: nowrap;
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--folio-line, var(--line));
 }
-.hl-foot .hint { margin: 0; font-size: 12px; }
-.hl-actions { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.hl-foot .hint { margin: 0; font-size: 12px; white-space: nowrap; flex-shrink: 0; font-variant-numeric: tabular-nums; }
+.hl-actions { display: flex; align-items: center; gap: 8px; flex-wrap: nowrap; justify-content: flex-end; min-width: 0; }
+.hl-actions .btn {
+  background: transparent !important;
+  border: 0 !important;
+  color: var(--accent);
+  padding: 4px 3px;
+  min-height: 30px;
+  font-size: 12.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.hl-actions .btn.jot-del-btn { color: var(--muted); }
+@media (max-width: 359px) {
+  .hl-foot { flex-wrap: wrap; gap: 4px 8px; }
+  .hl-actions { width: 100%; justify-content: flex-start; gap: 12px; }
+  .hl-actions .btn.jot-del-btn { margin-left: auto; }
+}
 
 /* ---- 建议后续验证 & AI 理解修正 ---- */
 .reflect-subtabs {

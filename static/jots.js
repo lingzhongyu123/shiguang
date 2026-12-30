@@ -245,6 +245,9 @@ function closeSentenceSheet() {
   var sheet = $("sentenceActionSheet");
   if (!sheet || sheet.hidden) return false;
   sheet.hidden = true;
+  if ($("cardActionScrim") && (!$("cardActionSheet") || $("cardActionSheet").hidden)) {
+    $("cardActionScrim").hidden = true;
+  }
   _activeSentenceCtx = null;
   document.querySelectorAll(".reader-sent.is-picked").forEach(function (el) { el.classList.remove("is-picked"); });
   var noteWrap = $("sentNoteWrap");
@@ -273,6 +276,7 @@ function openSentenceSheet(quote, entry, sentEl) {
     laterBtn.hidden = !entry || !entry.id || mode === "/周总结" || mode === "/月总结" || mode === "/查看画像";
   }
   sheet.hidden = false;
+  if ($("cardActionScrim")) $("cardActionScrim").hidden = false;
 }
 
 (function initJotsAndHighlights() {

@@ -246,3 +246,46 @@ body.bg-solid .scenery-scrim {
   cursor: pointer;
 }
 .card-action-list button.is-danger { color: var(--danger, #c43c3c); }
+
+/* 拖动透明度 / 背景模糊滑块时透视预览实时山川背景 */
+#appearanceDialog.is-previewing {
+  opacity: .38;
+  transition: opacity .16s ease;
+}
+#appearanceDialog.is-previewing::backdrop {
+  background: transparent;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+/* 长按操作面板的半透明遮罩（点空白立即收起） */
+.sheet-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 255;
+  background: rgba(9, 24, 36, .38);
+  -webkit-backdrop-filter: blur(2px);
+  backdrop-filter: blur(2px);
+}
+.sheet-scrim[hidden] { display: none; }
+
+/* 画像页顶部紧凑双行入口卡 */
+.profile-quick-card {
+  padding: 6px 16px !important;
+  display: flex;
+  flex-direction: column;
+}
+.profile-quick-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 0;
+}
+.profile-quick-row + .profile-quick-row {
+  border-top: 1px solid var(--folio-line, var(--line));
+}
+.profile-quick-text { min-width: 0; flex: 1; }
+.profile-quick-text strong { display: block; font-size: 15px; line-height: 1.4; }
+.profile-quick-text .hint { margin: 2px 0 0; font-size: 12.5px; line-height: 1.45; }
+.profile-quick-row .btn { flex-shrink: 0; white-space: nowrap; }

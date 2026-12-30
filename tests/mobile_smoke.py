@@ -124,6 +124,8 @@ def check(page, client, output):
     page.fill("#quickJotInput", "刚才突然意识到，我可能一直在追求别人认可的优秀。")
     click("#btnQuickJotSave")
     page.wait_for_selector('.jot-item')
+    if page.locator("#toast.show").is_visible():
+        assert page.locator("#toast.show").bounding_box()["y"] < 80
     capture("quick-jot")
     click("#quickNotesFold > summary")
     click("#scenerySpacer")
@@ -179,6 +181,12 @@ def check(page, client, output):
     page.wait_for_selector("#appearanceDialog[open]")
     click("#btnApFavCurrent")
     page.wait_for_selector("#apFavList .ap-fav-card")
+    assert "已收藏" in page.inner_text("#btnApFavCurrent")
+    # Slider live preview lowers backdrop dim while dragging and restores on release
+    page.locator("#apBlur").dispatch_event("pointerdown")
+    assert page.locator("#appearanceDialog.is-previewing").count() == 1
+    page.locator("#apBlur").dispatch_event("pointerup")
+    assert page.locator("#appearanceDialog.is-previewing").count() == 0
     capture("appearance")
     click("#btnCloseAppearance")
     # Offline outbox queue UI verification (4-state badges)
@@ -314,11 +322,13 @@ def check(page, client, output):
     click("#btnFilmView")
     page.wait_for_selector(".film-frame")
     capture("filmstrip")
-    # Long-press / contextmenu quick action sheet on filmstrip card
+    # Long-press / contextmenu quick action sheet on filmstrip card + scrim dismiss
     page.locator(".film-frame").first.click(button="right")
     page.wait_for_selector("#cardActionSheet:not([hidden])")
+    assert page.locator("#cardActionScrim").is_visible()
     capture("card-sheet")
-    click("#btnCardSheetClose")
+    page.click("#cardActionScrim", position={"x": 20, "y": 20})
+    page.wait_for_selector("#cardActionSheet", state="hidden")
     click("#btnJournalView")
     click("#btnTopicView")
     check_story_modes()
@@ -390,12 +400,21 @@ def check(page, client, output):
     click(".profile-history-item > summary")
     page.wait_for_selector("#toast.show", state="hidden")
     capture("profile")
-    # Letters to future self dialog
+    # Letters to future self dialog: due letter banner opens directly to letter body
     click("#btnOpenFutureLetters")
     page.wait_for_selector("#futureLettersDialog[open] .fl-card")
     capture("letters")
     click("#btnCloseFutureLetters")
     click("#navTabs [data-pane=record]")
+    if page.locator("#dueLetterBanner").is_visible():
+        click("#btnOpenDueLetter")
+        page.wait_for_selector("#futureLettersDialog[open] .fl-card")
+        assert not page.locator("#flComposeFold").evaluate("el => el.open")
+        dlg_y = page.locator("#futureLettersDialog").bounding_box()["y"]
+        card_y = page.locator("#futureLettersDialog .fl-card").first.bounding_box()["y"]
+        assert card_y - dlg_y < 160
+        capture("due-letter-open")
+        click("#btnCloseFutureLetters")
     click("#btnWriteOpen")
     page.fill("#inRaw", "模拟写作中的草稿")
     page.evaluate("archiveReady(2, null)")

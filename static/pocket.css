@@ -151,8 +151,8 @@ body.writing-open #app #pane-record #inRaw { font-family: var(--font-display); f
   .writer-toolbar { gap: 0; padding-inline: 8px; }
   #chooseMode { padding-inline: 11px; }
 }
-:where(#appMenu, #writerModes, #appearanceDialog) .sheet-title { align-items: center; justify-content: space-between; }
-#writerModes h2, #appMenu h2 { font: 700 21px/1.5 var(--font-display); letter-spacing: .04em; margin: 0; }
+:where(#appMenu, #writerModes, #appearanceDialog, #futureLettersDialog, #coverPickerDialog) .sheet-title { align-items: center; justify-content: space-between; }
+#writerModes h2, #appMenu h2, #futureLettersDialog h2, #coverPickerDialog h2 { font: 700 20px/1.45 var(--font-display); letter-spacing: .04em; margin: 0; }
 #writerModes h3 { font: 500 13px/1.5 var(--font-body); color: var(--muted); margin: 12px 6px 6px; }
 .mode-group { background: var(--surface); padding-inline: 14px; border-radius: 18px; }
 .mode-group button {
@@ -173,22 +173,22 @@ body.writing-open #app #pane-record #inRaw { font-family: var(--font-display); f
 .mode-group [aria-pressed="false"] svg { visibility: hidden; }
 .mode-group [aria-pressed="true"] { color: var(--accent); }
 .mode-group [aria-pressed="true"] svg { stroke-width: 2.2; }
-:is(#writerModes,#storyDirectory) .sheet-title, #appearanceDialog .sheet-handle + .row {
+:is(#writerModes,#storyDirectory,#futureLettersDialog,#coverPickerDialog) .sheet-title, #appearanceDialog .sheet-handle + .row {
   position: sticky;
   top: 0;
   z-index: 2;
   padding-block: 4px;
   background: var(--bg);
 }
-#writerModes #cancelMode, #btnCloseAppearance { min-height: 38px; border-radius: 18px; }
+#writerModes #cancelMode, #btnCloseAppearance, #btnCloseFutureLetters, #btnCloseCoverPicker { min-height: 38px; border-radius: 18px; }
 
 /* 底部面板共用抓手和分组列表 */
-body:has(:is(#writerModes,#appearanceDialog,#sourceSheet,#storyDirectory)[open]) { overflow: hidden; }
-#writerModes, #appearanceDialog, #appMenu, #sourceSheet, #storyDirectory { padding-top: 0; overscroll-behavior: contain; }
-#writerModes, #appearanceDialog { max-width: 100%; max-height: min(90dvh, calc(100dvh - var(--safe-top) - 12px)); }
+body:has(:is(#writerModes,#appearanceDialog,#sourceSheet,#storyDirectory,#futureLettersDialog,#coverPickerDialog)[open]) { overflow: hidden; }
+#writerModes, #appearanceDialog, #appMenu, #sourceSheet, #storyDirectory, #futureLettersDialog, #coverPickerDialog { padding-top: 0; overscroll-behavior: contain; }
+#writerModes, #appearanceDialog, #futureLettersDialog, #coverPickerDialog { max-width: 100%; max-height: min(90dvh, calc(100dvh - var(--safe-top) - 12px)); }
 #writerModes { scroll-padding-block: 80px 20px; }
-:is(#writerModes,#appearanceDialog,#appMenu,#sourceSheet,#storyDirectory)::backdrop { background: #091d2e63; -webkit-backdrop-filter: blur(4px); backdrop-filter: blur(4px); }
-:is(#writerModes,#appearanceDialog,#appMenu,#sourceSheet,#storyDirectory) .sheet-handle {
+:is(#writerModes,#appearanceDialog,#appMenu,#sourceSheet,#storyDirectory,#futureLettersDialog,#coverPickerDialog)::backdrop { background: #091d2e63; -webkit-backdrop-filter: blur(4px); backdrop-filter: blur(4px); transition: background .18s ease, backdrop-filter .18s ease; }
+:is(#writerModes,#appearanceDialog,#appMenu,#sourceSheet,#storyDirectory,#futureLettersDialog,#coverPickerDialog) .sheet-handle {
   position: sticky;
   top: 0;
   z-index: 3;
@@ -199,7 +199,7 @@ body:has(:is(#writerModes,#appearanceDialog,#sourceSheet,#storyDirectory)[open])
   touch-action: none;
   cursor: grab;
 }
-:is(#writerModes,#appearanceDialog,#appMenu,#sourceSheet,#storyDirectory) .sheet-handle::before {
+:is(#writerModes,#appearanceDialog,#appMenu,#sourceSheet,#storyDirectory,#futureLettersDialog,#coverPickerDialog) .sheet-handle::before {
   content: "";
   position: absolute;
   inset: 10px 0 auto;
@@ -228,11 +228,11 @@ body:has(:is(#writerModes,#appearanceDialog,#sourceSheet,#storyDirectory)[open])
 #appearanceDialog .ap-label { margin-bottom: 10px; }
 #appearanceDialog .ap-sec { padding-top: 16px; }
 @media (max-width: 679px) {
-  :is(#writerModes,#storyDirectory) .sheet-title, #appearanceDialog .sheet-handle + .row { top: 26px; }
+  :is(#writerModes,#storyDirectory,#futureLettersDialog,#coverPickerDialog) .sheet-title, #appearanceDialog .sheet-handle + .row { top: 26px; }
 }
 @media (min-width: 680px) {
-  #writerModes, #appearanceDialog, #appMenu, #sourceSheet, #storyDirectory { inset: 0; margin: auto; border-radius: 24px; padding: 14px 23px 22px; }
-  :is(#writerModes,#appearanceDialog,#appMenu,#sourceSheet,#storyDirectory) .sheet-handle { display: none; }
+  #writerModes, #appearanceDialog, #appMenu, #sourceSheet, #storyDirectory, #futureLettersDialog, #coverPickerDialog { inset: 0; margin: auto; border-radius: 24px; padding: 14px 23px 22px; }
+  :is(#writerModes,#appearanceDialog,#appMenu,#sourceSheet,#storyDirectory,#futureLettersDialog,#coverPickerDialog) .sheet-handle { display: none; }
 }
 
 /* 来源阅读页沿用正文的纸色、字体和行距，顶部保留来处与原文定位。 */
@@ -360,7 +360,7 @@ body:has(:is(#writerModes,#appearanceDialog,#sourceSheet,#storyDirectory)[open])
 @media (prefers-reduced-motion: no-preference) {
   :root:not([data-motion="off"]):not([data-motion="light"]) .chat-landscape > path:last-child { animation: boat-drift 9s ease-in-out infinite alternate; }
   @keyframes boat-drift { from { transform: translateX(-5px); } to { transform: translate(6px, -1px); } }
-  #writerModes[open], #appearanceDialog[open] { animation: sheet-up var(--dur-page) cubic-bezier(.22,1,.36,1); }
+  #writerModes[open], #appearanceDialog[open], #futureLettersDialog[open], #coverPickerDialog[open] { animation: sheet-up var(--dur-page) cubic-bezier(.22,1,.36,1); }
   #askCard #askStatus:not(:empty)::before { animation: pocket-pulse 1.3s ease-in-out infinite alternate; }
   #askChips button, #chooseMode, #askCard #btnAsk { transition: transform .16s ease; }
   #askChips button:active, #chooseMode:active, #askCard #btnAsk:active { transform: scale(.96); }

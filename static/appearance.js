@@ -85,16 +85,22 @@ function toggleFavoriteScene(slug) {
 }
 
 function syncFavoriteButtonUI() {
-  var btn = $("btnFavScenery");
-  if (!btn) return;
   var sc = typeof getCurrentScenery === "function" ? getCurrentScenery() : null;
   var active = !!(sc && isSceneFavorited(sc.file));
-  btn.setAttribute("aria-pressed", String(active));
-  if (btn.classList) {
-    if (active) btn.classList.add("is-fav");
-    else btn.classList.remove("is-fav");
+  var btn = $("btnFavScenery");
+  if (btn) {
+    btn.setAttribute("aria-pressed", String(active));
+    if (btn.classList) {
+      if (active) btn.classList.add("is-fav");
+      else btn.classList.remove("is-fav");
+    }
+    btn.title = active ? "已收藏当前风景（点击取消）" : "收藏当前风景";
   }
-  btn.title = active ? "已收藏当前风景（点击取消）" : "收藏当前风景";
+  var sheetBtn = $("btnApFavCurrent");
+  if (sheetBtn) {
+    sheetBtn.setAttribute("aria-pressed", String(active));
+    sheetBtn.textContent = active ? "♥ 已收藏当前风景" : "♡ 收藏当前风景";
+  }
 }
 
 function getAppearanceMotionTier() {
@@ -311,7 +317,18 @@ function closePrivacyCurtain() {
       };
     });
   }
+  function bindLivePreviewSlider(el) {
+    if (!el || !dlg || !el.addEventListener) return;
+    function startPrev() { if (dlg.classList) dlg.classList.add("is-previewing"); }
+    function endPrev() { if (dlg.classList) dlg.classList.remove("is-previewing"); }
+    el.addEventListener("pointerdown", startPrev);
+    el.addEventListener("pointerup", endPrev);
+    el.addEventListener("pointercancel", endPrev);
+    el.addEventListener("change", endPrev);
+    el.addEventListener("blur", endPrev);
+  }
   if ($("apOpacity")) {
+    bindLivePreviewSlider($("apOpacity"));
     $("apOpacity").oninput = function () {
       var v = +this.value;
       saveAppearance({ cardOpacity: v });
@@ -319,6 +336,7 @@ function closePrivacyCurtain() {
     };
   }
   if ($("apBlur")) {
+    bindLivePreviewSlider($("apBlur"));
     $("apBlur").oninput = function () {
       var v = +this.value;
       saveAppearance({ bgBlur: v });

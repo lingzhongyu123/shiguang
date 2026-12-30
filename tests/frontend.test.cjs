@@ -1716,6 +1716,20 @@ test('phase 4: appearance settings, scenery favorites, solid mode, motion tiers,
   c.state.entries = [{ id: 21, date: '2026-12-20', polished: '# 测试\n内容' }];
   c.openCardActionSheet(21);
   assert.equal(e('cardActionSheet').hidden, false);
+  assert.equal(e('cardActionScrim').hidden, false);
+  e('cardActionScrim').onclick();
+  assert.equal(e('cardActionSheet').hidden, true);
+  assert.equal(e('cardActionScrim').hidden, true);
+  c.openCardActionSheet(21);
   assert.equal(c.window.__sgHandleBack(), true);
   assert.equal(e('cardActionSheet').hidden, true);
+
+  // 4) Due letter opens straight to letter body (compose collapsed); sealing entry opens compose
+  const exploreSrc = fs.readFileSync('static/explore.js', 'utf8');
+  vm.runInContext(exploreSrc, c);
+  c.state.futureLetters = [{ id: 9, title: '给今天', openDate: '2026-01-01', canOpen: true, openedAt: '2026-12-30', content: '你好' }];
+  c.openFutureLettersDialog(9, null);
+  assert.equal(e('flComposeFold').open, false);
+  c.openFutureLettersDialog(null, c.state.entries[0]);
+  assert.equal(e('flComposeFold').open, true);
 });
