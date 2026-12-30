@@ -47,10 +47,23 @@ function syncWriterChrome() {
   var promptTitle = $("writerPromptTitle");
   var promptPreview = $("writerPromptPreview");
   var trimmed = raw.trim();
+  var draftBrief = $("draftBrief");
+  if (draftBrief) {
+    draftBrief.hidden = !trimmed;
+    draftBrief.textContent = trimmed ? formatWriterDateLabel(dateEl.value) + " · " + Array.from(raw).length + " 字" : "";
+  }
+  var action = $("btnWriteFocus");
+  var actionLabel = action && action.querySelector("span");
+  if (actionLabel) {
+    actionLabel.textContent = trimmed ? "继续写" : "写日记";
+    if (action.getAttribute("aria-pressed") !== "true") {
+      action.title = trimmed ? "继续写这篇日记" : "全屏写作";
+      action.setAttribute("aria-label", action.title);
+    }
+  }
   if (promptTitle && promptPreview) {
     if (trimmed) {
-      var chars = Array.from(raw).length;
-      promptTitle.textContent = "继续未完成的记录 · " + chars + " 字";
+      promptTitle.textContent = "继续未完成的记录";
       promptPreview.textContent = trimmed.replace(/\s+/g, " ").slice(0, 84);
       promptPreview.hidden = false;
     } else {

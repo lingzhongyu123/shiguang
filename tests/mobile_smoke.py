@@ -100,9 +100,23 @@ def check(page, client, output):
     page.goto("https://sg.test/")
     page.wait_for_selector("#navTabs")
     capture("home")
+    page.wait_for_selector("#sceneCaption")
+    click("#btnRevisitNext")
+    page.wait_for_selector("#btnRevisitPrev:enabled")
+    other = page.get_attribute("#btnRevisitOpen", "data-source")
+    assert other and other != "1"
+    click("#btnRevisitPrev")
+    assert page.get_attribute("#btnRevisitOpen", "data-source") == "1"
+    click("#btnRevisitNext")
+    assert page.get_attribute("#btnRevisitOpen", "data-source") == other
+    click("#btnRevisitPrev")
+    click("#revisitExcerpt")
+    page.wait_for_selector("#sourceContent h2")
+    click("#sourceReturn")
     # Parallel moments switcher inside revisit card
     click("#btnRevisitTabPar")
     page.wait_for_selector(".parallel-item")
+    assert page.locator("#btnRevisitNext").is_hidden()
     capture("parallel")
     click("#btnRevisitTabAnn")
     # Quick jot capture (zero AI wait)
@@ -143,7 +157,10 @@ def check(page, client, output):
     click("#btnWriteDone")
     assert page.input_value("#inRaw").endswith("看完。")
     assert "继续未完成的记录" in page.inner_text("#writerPromptTitle")
+    assert page.inner_text("#btnWriteFocus") == "继续写"
+    assert "字" in page.inner_text("#draftBrief")
     page.set_viewport_size({"width": 390, "height": 844})
+    capture("continue")
     click("#btnWriteFocus")
     assert page.evaluate("window.__sgHandleBack()")
     assert page.locator("#navTabs").is_visible()
@@ -206,6 +223,8 @@ def check(page, client, output):
     capture("log")
     page.press('[data-tl-select="1"]', "ArrowLeft")
     page.wait_for_selector('#tlReader[data-eid="2"]')
+    assert page.evaluate('document.activeElement.dataset.tlSelect') == "2"
+    assert page.locator('.tl-card[tabindex="0"]').count() == 1
     assert page.get_attribute(".mrail-node.is-current", "data-mrail-ym") == "2026-06"
     page.keyboard.press("ArrowRight")
     page.wait_for_selector('#tlReader[data-eid="1"]')
@@ -216,6 +235,15 @@ def check(page, client, output):
     assert page.locator("#tlReader .journal-text").is_visible()
     page.wait_for_selector("#toast.show", state="hidden")
     capture("read")
+    click('.reader-quick-copy [data-copy-title]')
+    assert page.evaluate("window.lastCopy") == JOURNALS[0][1]
+    click('.reader-quick-copy [data-copy]')
+    assert page.evaluate("window.lastCopy") == JOURNALS[0][2]
+    click("#btnReaderIndex")
+    assert page.locator('[data-reader-jump="advice"]').count() == 0
+    page.keyboard.press("Escape")
+    assert page.locator("#readerIndex").is_hidden()
+    assert page.locator("#logList.is-reading").is_visible()
     click(".reader-later-btn")
     page.wait_for_selector(".story-point")
     click("#btnStoryBack")
@@ -381,8 +409,10 @@ def check(page, client, output):
     }""")
     capture("archive-notice")
     click("#archiveNotice")
+    page.wait_for_selector("#archiveNotice", state="hidden")
     page.wait_for_selector('#tlReader[data-eid="2"]')
-    assert page.locator("#archiveNotice").is_hidden()
+    # Long synthetic entry, without any write to the test database.
+    check_long_reader(page, capture)
     page.reload()
     page.wait_for_selector("#navTabs")
     assert page.input_value("#inRaw") == "模拟写作中的草稿"
@@ -413,6 +443,50 @@ def check(page, client, output):
     assert page.locator("#navTabs").is_hidden()
     capture("login")
     assert not errors, errors
+
+
+def check_long_reader(page, capture):
+    page.emulate_media(reduced_motion="reduce")
+    page.set_viewport_size({"width": 320, "height": 670})
+    page.evaluate("""() => {
+      const item = entryForReader(2);
+      item.polished = '# 夏日傍晚的风\\n' + (item.raw + '\\n\\n').repeat(16);
+      item.understanding = "放慢脚步的那个傍晚，你终于注意到湖水的颜色。".repeat(6);
+      item.advice = ["下次跑步前，给自己留十分钟在湖边慢慢走。".repeat(15)];
+      renderLog();
+      saveReaderPrefs({size:22,theme:"night",lh:2.25});
+    }""")
+    page.click("#btnReading")
+    page.wait_for_selector("#logList.is-reading")
+    page.click("#btnReaderIndex")
+    capture("reader-index")
+    page.click('[data-reader-jump="advice"]')
+    page.wait_for_function('document.querySelector("#logList").scrollTop > 400')
+    capture("reader-advice")
+    assert page.locator('[data-part="advice"]').bounding_box()["y"] < 110
+    assert page.locator(".journal-response .tx").first.evaluate("el=>getComputedStyle(el).fontSize") == "22px"
+    assert page.evaluate('$("logList").scrollWidth <= $("logList").clientWidth')
+    old_y = page.evaluate('$("logList").scrollTop')
+    page.click("#btnReaderBack")
+    page.click("#btnReading")
+    page.wait_for_function('y => Math.abs($("logList").scrollTop - y) < 10', arg=old_y)
+    page.click("#btnReaderIndex")
+    page.click('[data-reader-jump="raw"]')
+    assert page.locator("details.reader-raw-details").evaluate("el=>el.open")
+    assert page.locator(".reader-raw-text").evaluate("""el => {
+      const raw = getComputedStyle(el);
+      const text = getComputedStyle(document.querySelector(".journal-text"));
+      return raw.color === text.color && raw.fontSize === "22px" && raw.lineHeight === text.lineHeight;
+    }""")
+    capture("reader-neighbors")
+    page.click("#btnReaderIndex")
+    page.click('[data-reader-jump="start"]')
+    page.wait_for_function('$("logList").scrollTop === 0')
+    page.click("#btnReaderNext")
+    assert page.locator('#tlReader[data-eid="1"]').is_visible()
+    page.click("#btnReaderBack")
+    page.evaluate('saveReaderPrefs({size:18,theme:"warm",lh:2})')
+    page.set_viewport_size({"width":390,"height":844})
 
 
 def main():

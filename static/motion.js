@@ -1,6 +1,6 @@
 "use strict";
 
-/* 原生感微动效、底栏滑动胶囊、底部半屏面板下滑关闭、那年今日左滑切换、温暖场景反馈。 */
+/* 底栏、回忆双向翻页和保存反馈。面板拖动由 pocket.js 的把手统一处理。 */
 function pickWarmSaveToast(mode) {
   var h = new Date().getHours();
   if (mode === "/周总结" || mode === "/月总结") return "已开始整理阶段总结，可以稍后回来看。";
@@ -43,54 +43,21 @@ function updateNavIndicator(immediate) {
 function initRevisitSwipe() {
   var card = $("revisitCard");
   if (!card || !card.addEventListener) return;
-  var startX = 0, startY = 0, tracking = false;
+  var start;
   card.addEventListener("touchstart", function (e) {
-    if (!e.touches || e.touches.length !== 1) return;
-    startX = e.touches[0].clientX;
-    startY = e.touches[0].clientY;
-    tracking = true;
+    start = null;
+    if (!e.touches || e.touches.length !== 1 || $("revisitBodyWrap").hidden) return;
+    if (e.target.closest && e.target.closest(".revisit-turns,.revisit-seg,.revisit-foot")) return;
+    start = e.touches[0];
   }, { passive: true });
+  card.addEventListener("touchcancel", function () { start = null; }, { passive: true });
   card.addEventListener("touchend", function (e) {
-    if (!tracking || !e.changedTouches || !e.changedTouches.length) return;
-    tracking = false;
-    var dx = e.changedTouches[0].clientX - startX;
-    var dy = e.changedTouches[0].clientY - startY;
+    if (!start || !e.changedTouches || !e.changedTouches.length) return;
+    var dx = e.changedTouches[0].clientX - start.clientX;
+    var dy = e.changedTouches[0].clientY - start.clientY;
+    start = null;
     if (Math.abs(dx) < 48 || Math.abs(dx) < Math.abs(dy) * 1.4) return;
-    card.classList.remove("revisit-flip-left", "revisit-flip-right");
-    void card.offsetWidth;
-    card.classList.add(dx < 0 ? "revisit-flip-left" : "revisit-flip-right");
-    if (typeof loadRevisit === "function") loadRevisit(true);
-    setTimeout(function () {
-      card.classList.remove("revisit-flip-left", "revisit-flip-right");
-    }, 280);
-  }, { passive: true });
-}
-
-function initMenuSheetSwipe() {
-  var menu = $("appMenu");
-  if (!menu || !menu.addEventListener) return;
-  var startY = 0, dragging = false;
-  menu.addEventListener("touchstart", function (e) {
-    if (!menu.open || !e.touches || e.touches.length !== 1) return;
-    if (menu.scrollTop > 2) return;
-    startY = e.touches[0].clientY;
-    dragging = true;
-  }, { passive: true });
-  menu.addEventListener("touchmove", function (e) {
-    if (!dragging || !e.touches || !e.touches.length) return;
-    var dy = e.touches[0].clientY - startY;
-    if (dy > 0) {
-      menu.style.transition = "none";
-      menu.style.transform = "translate3d(0, " + Math.min(dy, 240) + "px, 0)";
-    }
-  }, { passive: true });
-  menu.addEventListener("touchend", function (e) {
-    if (!dragging) return;
-    dragging = false;
-    var dy = (e.changedTouches && e.changedTouches.length) ? (e.changedTouches[0].clientY - startY) : 0;
-    menu.style.transition = "";
-    menu.style.transform = "";
-    if (dy > 80 && typeof closeAppMenu === "function") closeAppMenu();
+    loadRevisit(true, dx < 0 ? 1 : -1);
   }, { passive: true });
 }
 
@@ -99,5 +66,4 @@ function initMenuSheetSwipe() {
     window.addEventListener("resize", function () { updateNavIndicator(true); }, { passive: true });
   }
   initRevisitSwipe();
-  initMenuSheetSwipe();
 })();

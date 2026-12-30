@@ -20,7 +20,30 @@ body:not([data-pane="record"]) .folio-mark { display: none; }
 #navTabs .app-icon { width: 21px; height: 21px; }
 #app .pane > .card, #app .tl-shell { box-shadow: var(--folio-shadow); }
 body:not(.writing-open) #app #pane-record > .card { margin-bottom: 12px; }
-#scenerySpacer { min-height: clamp(60px, calc(100dvh - 701px - var(--safe-top) - var(--safe-bottom)), 26dvh); }
+#scenerySpacer {
+  min-height: clamp(60px, calc(100dvh - 701px - var(--safe-top) - var(--safe-bottom)), 26dvh);
+  width: 100%;
+  display: flex;
+  justify-content: flex-end;
+  align-items: end;
+  border: none;
+  background: none;
+  padding: 3px 4px 10px;
+}
+body.bg-solid #scenerySpacer { display: none; }
+#sceneCaption {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: #fff;
+  font: 500 12px/1.4 var(--font-body);
+  letter-spacing: .06em;
+  text-shadow: 0 1px 4px #10263790;
+  padding: 5px 10px;
+  background: #10263558;
+  border-radius: 20px;
+  backdrop-filter: blur(5px);
+}
 @media (max-width: 939px) {
   body[data-pane="record"]:not(.writing-open) #sceneryHeader { display: grid; grid-template-columns: 1fr auto; row-gap: 0; }
   body[data-pane="record"] #sceneryHeader > div:first-child { display: contents; }
@@ -67,15 +90,44 @@ body:not(.writing-open) #app #pane-record > .card { margin-bottom: 12px; }
   font: 700 21px/1.4 var(--font-display);
   letter-spacing: .07em;
 }
-#revisitCard #btnRevisitNext { height: 40px; width: 40px; margin-right: -9px; }
-#btnRevisitNext .app-icon { width: 18px; height: 18px; }
+.revisit-turns { display: flex; margin-right: -7px; align-items: center; }
+#revisitCard:has(#revisitBodyWrap[hidden]) .revisit-turns { display: none; }
+#revisitCard .revisit-turns button {
+  display: grid;
+  place-items: center;
+  width: 39px;
+  height: 42px;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: white;
+  padding: 0;
+  cursor: pointer;
+}
+#revisitCard .revisit-turns button:enabled:active { background: #ffffff25; }
+.revisit-turns button:disabled { opacity: .37; }
+#revisitCard[aria-busy="true"] #btnRevisitNext svg { display: none; }
+#revisitCard[aria-busy="true"] #btnRevisitNext::after {
+  content: ""; border-radius: 50%; border: 2px solid #ffffff60; border-top-color: white;
+  width: 13px; height: 13px; animation: turn-page .85s linear infinite;
+}
+@keyframes turn-page { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  #revisitCard[aria-busy="true"] #btnRevisitNext::after { animation: none; }
+}
 #revisitCard .revisit-meta { display: flex; align-items: center; gap: 4px; }
 #revisitCard .revisit-meta::before { content: ""; width: 21px; height: 1px; background: #f0d9a9; margin-right: 5px; }
 #app #revisitDate, #app #revisitAgo { color: #f7e6c3; font-size: 12.5px; letter-spacing: .055em; }
-#app #revisitExcerpt { font-size: 15.5px; line-height: 1.8; margin: 12px 0 14px; letter-spacing: .025em; font-weight: 400; }
+#app #revisitExcerpt {
+  border: none; background: none; text-align: left; color: inherit; cursor: pointer;
+  font: 500 clamp(16px,var(--user-font-size,16px),20px)/1.85 var(--font-display);
+  width: 100%; padding: 0; text-shadow: inherit; margin: 12px 0 14px;
+  letter-spacing: .025em; touch-action: pan-y pinch-zoom;
+}
+#app #revisitBodyWrap { overflow: hidden; }
 #revisitCard .revisit-foot { border-top: 1px solid #ffffff2e; padding-top: 8px; }
 #revisitCard #btnRevisitOpen { display: inline-flex; align-items: center; gap: 7px; min-height: 38px; letter-spacing: .025em; }
-#revisitCard #btnRevisitLater { padding: 6px 12px; border: 1px solid #ffffff45; background: #ffffff14; min-height: 34px; border-radius: 20px; }
+#revisitCard #btnRevisitLater { padding: 6px 12px; border: 1px solid #ffffff45; background: #ffffff14; min-height: 39px; border-radius: 20px; }
 
 /* 写作入口的水墨小景不占用草稿预览的空间 */
 #writerEntry { padding: 0 13px 12px; }
@@ -83,6 +135,17 @@ body:not(.writing-open) #app #pane-record > .card { margin-bottom: 12px; }
 #writerEntry .writer-prompt-title { font: 650 18px/1.6 var(--font-display); letter-spacing: .04em; opacity: 1; }
 .folio-hills { position: absolute; right: -14px; bottom: 8px; width: 40%; height: auto; pointer-events: none; color: var(--accent); }
 .writer-entry-prompt:has(.writer-prompt-preview:not([hidden])) .folio-hills { display: none; }
+#writerEntry .writer-entry-prompt:has(#draftBrief:not([hidden])) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  padding-bottom: 11px;
+}
+#writerEntry .writer-entry-prompt:has(#draftBrief:not([hidden])) .writer-prompt-title {
+  font-size: 16px; letter-spacing: .015em;
+}
+#draftBrief { color: var(--accent); font-size: 12px; font-variant-numeric: tabular-nums; }
+#writerEntry .writer-prompt-preview { grid-column: 1 / -1; color: var(--scenery-muted); overflow-wrap: anywhere; }
 #writerEntry .writer-entry-actions {
   grid-template-columns: 1fr 1.14fr 1fr 1.36fr;
   border: none;
@@ -156,12 +219,24 @@ body:not(.writing-open) #app #pane-record #quickNotesFold { margin-bottom: 0; bo
 #logList .tl-outline-title { font-size: 22px; letter-spacing: .035em; }
 #logList .tl-outline-summary { line-height: 1.9; color: var(--fg); opacity: .87; }
 #logList .tl-outline-read-btn { border-radius: 14px; min-height: 41px; }
-#logList .reader-ebook-title { letter-spacing: .04em; line-height: 1.55; margin-top: 13px; }
-#logList .reader-ebook-day { font-size: 19px; color: var(--reader-muted, var(--accent)); }
-#logList .reader-ebook-head { padding-top: 10px; margin-bottom: 21px; }
-#logList .reader-cover-banner { height: clamp(124px, 19dvh, 214px); }
+#logList .reader-ebook-title { letter-spacing: .04em; line-height: 1.55; margin-top: 15px; }
+#logList .reader-ebook-head { padding-top: 10px; padding-bottom: 10px; margin-bottom: 21px; }
+#logList .reader-cover-banner { height: clamp(140px, 22dvh, 240px); }
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-motion=off]) #tlTrack .tl-slot .tl-card {
+    transition: transform .25s ease, opacity .24s ease;
+    transform-origin: 50% 60%;
+  }
+  :root:not([data-motion=off]) #tlTrack .tl-slot:not(.selected) .tl-card { transform: scale(.955); opacity: .8; }
+}
 
 @media (max-width: 368px) {
+  #revisitCard .revisit-seg button { padding-inline: 9px; font-size: 13px; }
+  #revisitCard .revisit-seg button[aria-pressed="true"] { font-size: 18px; }
+  #revisitCard .revisit-turns button { width: 35px; }
+  #writerEntry .writer-entry-prompt:has(#draftBrief:not([hidden])) { grid-template-columns: 1fr; }
+  #app #pane-record #revisitCard { padding-inline: 15px; }
+  #scenerySpacer { padding-bottom: 6px; }
   #sceneryHeader #greet { font-size: 12px; letter-spacing: 0; }
   #writerEntry { padding-inline: 8px; }
   #writerEntry .writer-entry-btn { gap: 3px; font-size: 12px; }

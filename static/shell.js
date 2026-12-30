@@ -96,7 +96,6 @@ function sizeWriter() {
     btnSearchPanel:"M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 1 1 15 0z M16 16l5 5",
     btnSettings:"M5 12h.1 M12 12h.1 M19 12h.1",
     btnCloseMenu:"M6 6l12 12 M6 18 18 6",
-    btnRevisitNext:"M4 11a8 8 0 0 1 14-4l2 2M20 4v5h-5 M20 13a8 8 0 0 1-14 4l-2-2 M4 20v-5h5",
     btnRevisitLater:"M4 12h16m-6-6 6 6-6 6",
     btnVoice:"M9 5a3 3 0 0 1 6 0v6a3 3 0 0 1-6 0z M5 10v1a7 7 0 0 0 14 0v-1 M12 18v4",
     btnQuickVoice:"M9 5a3 3 0 0 1 6 0v6a3 3 0 0 1-6 0z M5 10v1a7 7 0 0 0 14 0v-1 M12 18v4",

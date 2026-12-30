@@ -92,30 +92,42 @@ function initPullToRefresh() {
   if (typeof window === "undefined" || !window.addEventListener) return;
   var pill = $("ptrPill");
   if (!pill) return;
-  var startY = 0;
+  var startY = 0, startX = 0;
   var pulling = false;
   var dist = 0;
+  var refreshing = false;
+  function cancelPull() {
+    if (!pulling) return;
+    pulling = false;
+    dist = 0;
+    pill.classList.remove("is-visible");
+    pill.style.transform = "translate(-50%, -60px)";
+  }
 
   function canPull(target) {
-    if (!_authenticated) return false;
+    if (!_authenticated || refreshing || document.body.classList.contains("pure-scenery")) return false;
     if ((window.scrollY || 0) > 2) return false;
     var pane = document.body && document.body.dataset ? document.body.dataset.pane : "";
     if (pane !== "record" && pane !== "log") return false;
     if (document.body.classList.contains("writing-open") || document.body.classList.contains("reading-open")) return false;
-    if (target && target.closest && target.closest(".tl-track, dialog[open], textarea, input")) return false;
+    if (target && target.closest && target.closest(".tl-track, .mrail-track, .story-track, .reflect-subtabs, dialog[open], textarea, input")) return false;
     return true;
   }
 
   document.addEventListener("touchstart", function (e) {
-    if (!e.touches || e.touches.length !== 1 || !canPull(e.target)) { pulling = false; return; }
+    if (!e.touches || e.touches.length !== 1 || !canPull(e.target)) { cancelPull(); return; }
+    startX = e.touches[0].clientX;
     startY = e.touches[0].clientY;
     pulling = true;
     dist = 0;
   }, { passive: true });
 
+  document.addEventListener("touchcancel", cancelPull, { passive: true });
   document.addEventListener("touchmove", function (e) {
     if (!pulling || !e.touches || e.touches.length !== 1) return;
     var dy = e.touches[0].clientY - startY;
+    var dx = Math.abs(e.touches[0].clientX - startX);
+    if (dy < -6 || (dx > 8 && dx >= dy)) { cancelPull(); return; }
     if (dy <= 6) {
       dist = 0;
       pill.classList.remove("is-visible");
@@ -132,6 +144,7 @@ function initPullToRefresh() {
     if (!pulling) return;
     pulling = false;
     if (dist >= 56) {
+      refreshing = true;
       pill.textContent = "正在同步…";
       pill.style.transform = "translate(-50%, 6px)";
       if (typeof sgHaptic === "function") sgHaptic(10);
@@ -140,6 +153,7 @@ function initPullToRefresh() {
         if (typeof flushOfflineOutbox === "function") return flushOfflineOutbox(false);
       }).finally(function () {
         setTimeout(function () {
+          refreshing = false;
           pill.classList.remove("is-visible");
           pill.style.transform = "translate(-50%, -60px)";
         }, 320);
@@ -206,6 +220,8 @@ function pushBackSentinel() {
       closeCardActionSheet();
       if (!id || !confirm("确认永久删除这篇日记？（原文与复盘将一并删除）")) return;
       api("DELETE", "/api/entries/" + id).then(function () {
+        renderRevisitCard(null);
+        loadRevisit(false);
         state.entries = (state.entries || []).filter(function (x) { return x.id !== id; });
         if (_selectedEntryId === id) _selectedEntryId = state.entries[0] ? state.entries[0].id : null;
         renderLog();

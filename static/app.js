@@ -198,6 +198,7 @@ function api(method, path, body, signal) {
 /* ---- 登录 ---- */
 function showLogin() {
   $("launch").hidden = true;
+  renderRevisitCard(null);
   resetChatView();
   _archiveRefresh = null;
   setArchiveNotice(null);
@@ -327,10 +328,37 @@ function daysAgoFromToday(dateStr) {
   return Math.round((a - b) / 86400000);
 }
 
+// 回忆翻页仅在当前页面保留少量摘要。更新归档或切换会话后丢弃，避免重放旧摘要。
+var _revisitPages = [];
+var _revisitIndex = -1;
+var _revisitLoad = 0;
+function revisitBusy(busy) {
+  $("revisitCard").setAttribute("aria-busy", String(busy));
+  $("btnRevisitNext").disabled = busy;
+  $("btnRevisitPrev").disabled = busy || _revisitIndex <= 0;
+}
 function renderRevisitCard(entry, another, previous) {
+  if (!another) {
+    ++_revisitLoad;
+    _revisitPages = [];
+    _revisitIndex = -1;
+  }
+  if (entry && entry.id !== previous) {
+    _revisitPages.push({id:entry.id, date:entry.date, summary:entry.summary, excerpt:entry.excerpt});
+    if (_revisitPages.length > 12) _revisitPages.shift();
+    _revisitIndex = _revisitPages.length - 1;
+  }
+  showRevisitPage(entry, another && entry && entry.id !== previous ? 1 : 0);
+  if (another && entry && entry.id === previous) toast("目前只有这一条可以回顾");
+}
+function showRevisitPage(entry, direction) {
+  revisitBusy(false);
   $("revisitCard").hidden = !entry;
-  if (!entry) return;
-  if (another && entry.id === previous) toast("目前只有这一条可以回顾");
+  if (!entry) {
+    $("revisitDate").textContent = $("revisitExcerpt").textContent = $("revisitAgo").textContent = "";
+    $("btnRevisitOpen").dataset.source = "";
+    return;
+  }
   var parts = splitJournalTitle(entry.excerpt);
   var excerpt = bodyForCopy(parts.body) || parts.title;
   $("revisitDate").textContent = entry.date;
@@ -343,22 +371,37 @@ function renderRevisitCard(entry, another, previous) {
   $("revisitExcerpt").textContent = summary || (excerpt.length > 170 ? excerpt.slice(0, 170) + "…" : excerpt);
   $("btnRevisitOpen").dataset.source = entry.id;
   bindSourceLinks($("revisitCard"));
+  var wrap = $("revisitBodyWrap");
+  if (direction && wrap && !wrap.hidden && wrap.animate && !prefersReducedMotion()) {
+    wrap.animate([{opacity:.35, transform:"translateX(" + direction * 20 + "px)"},
+      {opacity:1, transform:"translateX(0)"}], {duration:245, easing:"cubic-bezier(.2,.8,.25,1)"});
+  }
   try { sessionStorage.setItem("sg_revisit_last", String(entry.id)); } catch (e) {}
 }
 
-function loadRevisit(another) {
+function loadRevisit(another, direction) {
   var next = $("btnRevisitNext");
-  if (next.disabled) return;
-  next.disabled = true;
-  var previous = 0;
-  try { previous = Number(sessionStorage.getItem("sg_revisit_last")) || 0; } catch (e) {}
-  api("GET", "/api/memory-revisit?previous=" + previous + "&another=" + Boolean(another)).then(function (entry) {
+  if (next.disabled || (another && $("revisitBodyWrap").hidden)) return;
+  var step = direction === -1 ? -1 : 1;
+  if (another && _revisitPages[_revisitIndex + step]) {
+    _revisitIndex += step;
+    showRevisitPage(_revisitPages[_revisitIndex], step);
+    return;
+  }
+  if (step < 0) return;
+  var ticket = ++_revisitLoad;
+  revisitBusy(true);
+  var previous = Number($("btnRevisitOpen").dataset.source) || 0;
+  return api("GET", "/api/memory-revisit?previous=" + previous + "&another=" + Boolean(another)).then(function (entry) {
+    if (ticket !== _revisitLoad || (another && $("revisitBodyWrap").hidden)) return;
     renderRevisitCard(entry, another, previous);
   }).catch(function () {
-    if (!$("revisitCard").hidden) toast("暂时无法加载历史回顾");
-  }).finally(function () { next.disabled = false; });
+    if (ticket === _revisitLoad && !$("revisitCard").hidden) toast("暂时无法加载历史回顾");
+  }).finally(function () { if (ticket === _revisitLoad) revisitBusy(false); });
 }
+$("btnRevisitPrev").onclick = function () { loadRevisit(true, -1); };
 $("btnRevisitNext").onclick = function () { loadRevisit(true); };
+$("revisitExcerpt").onclick = function () { $("btnRevisitOpen").click(); };
 
 // 清理旧版保存在本机的私人快照。启动只使用服务端确认登录后的聚合响应。
 function clearBootCache() {
@@ -1074,6 +1117,7 @@ function editArchiveEntry(entry, body) {
     if (!value) { toast("正文不能为空"); return; }
     _editorBusy = input.readOnly = cancel.disabled = save.disabled = true;
     api("PATCH", "/api/entries/" + entry.id, { polished: value, contentVersion: version }).then(function () {
+      renderRevisitCard(null);
       clearEditDraft(entry.id);
       _editingEntry = null;
       updateEntryCopies(entry.id, { polished: value, contentVersion: version + 1, derivedStale: true });
@@ -1121,15 +1165,21 @@ function buildReaderHtml(e, animate) {
   }
 
   var dm = /^(\d{4})-(\d{1,2})-(\d{1,2})/.exec(dateKey || "");
-  var ebookMonth = dm ? (dm[1] + "年" + (+dm[2]) + "月") : "";
-  var ebookDay = dm ? ((+dm[2]) + "月" + (+dm[3]) + "日") : (e.date || "未注明日期");
+  var ebookDay = fmtTimelineDate(dateKey || e.date);
   var wdStr = dm ? ("星期" + ["日", "一", "二", "三", "四", "五", "六"][new Date(+dm[1], +dm[2] - 1, +dm[3]).getDay()]) : "";
   var createdTime = (e.createdAt && String(e.createdAt).length >= 16) ? String(e.createdAt).slice(11, 16) : "";
   var ebookSubParts = [wdStr, createdTime, timeDist].filter(Boolean);
 
   var curIdx = _tlVisibleEntries.findIndex(function (x) { return x.id === e.id; });
-  var hasPrev = curIdx > 0;
-  var hasNext = curIdx >= 0 && curIdx < _tlVisibleEntries.length - 1;
+  var newer = curIdx > 0 ? _tlVisibleEntries[curIdx - 1] : null;
+  var earlier = curIdx >= 0 ? _tlVisibleEntries[curIdx + 1] : null;
+  var jumps = [["start", "日记开头"]];
+  if (e.understanding) jumps.push(["response", "理解与回应"]);
+  if (e.perspective) jumps.push(["angle", "另一个角度"]);
+  if (hasAdvice) jumps.push(["advice", "AI 建议"]);
+  if (hasRefs) jumps.push(["history", "参考日志"]);
+  if (e.raw) jumps.push(["raw", "原始口述"]);
+  var canJump = jumps.length > 1;
 
   var card = '<article class="card tl-reader ecard' + (animate && !prefersReducedMotion() ? " switching" : "") + '" id="tlReader" data-eid="' + e.id + '">';
 
@@ -1159,12 +1209,17 @@ function buildReaderHtml(e, animate) {
     '<div class="reader-progress" id="readerProgress" aria-hidden="true"><div class="reader-progress-fill" id="readerProgressFill"></div></div>' +
     '<div class="reader-topbar">' +
       '<button type="button" class="reader-back-btn" id="btnReaderBack" aria-label="返回日志时间轴">‹ 日志</button>' +
-      '<span class="reader-month-label">' + esc(ebookMonth) + '</span>' +
+      (canJump ? '<button type="button" class="reader-month-label" id="btnReaderIndex" aria-expanded="false" aria-controls="readerIndex">本篇目录<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" aria-hidden="true"><path d="m3 6 5 5 5-5"/></svg></button>' :
+        '<span class="reader-month-label">' + esc(ebookDay) + '</span>') +
       '<div class="reader-top-actions">' +
         '<button type="button" class="reader-icon-btn" id="btnReaderPrefs" aria-expanded="false" aria-label="阅读排版设置" title="阅读设置">Aa</button>' +
         '<button type="button" class="reader-icon-btn" id="btnReaderMore" aria-expanded="false" aria-label="更多操作" title="更多操作">···</button>' +
       '</div>' +
     '</div>' +
+    (canJump ? '<nav class="reader-popover" id="readerIndex" aria-label="本篇目录" hidden>' +
+      jumps.map(function (item) {
+        return '<button type="button" data-reader-jump="' + item[0] + '">' + item[1] + '</button>';
+      }).join("") + '</nav>' : "") +
     '<div class="reader-popover" id="readerPrefsPanel" hidden>' +
       '<div class="rp-row"><span class="rp-label">字号</span><div class="rp-seg">' +
         '<button type="button" data-rp-key="size" data-rp-val="16">小</button>' +
@@ -1218,6 +1273,11 @@ function buildReaderHtml(e, animate) {
         (moodEmoji ? '<span class="reader-ebook-mood" title="' + esc(mood) + '">' + esc(moodEmoji) + '</span>' : "") +
       '</div>' +
       (journal.title ? '<h2 class="reader-ebook-title" title="长按复制标题">' + esc(journal.title) + '</h2>' : "") +
+      '<div class="reader-quick-copy">' +
+        (journal.title ? '<button type="button" data-copy-title="' + e.id + '">复制标题</button>' : "") +
+        (visibleBody ? '<button type="button" data-copy="' + e.id + '">' +
+          (e.understanding || e.perspective || hasAdvice ? "复制正文与回应" : "复制正文") + '</button>' : "") +
+      '</div>' +
     '</div>';
 
   card += '<div class="tl-reader-head">' +
@@ -1260,10 +1320,10 @@ function buildReaderHtml(e, animate) {
       return typeof splitHtmlIntoSentences === "function" ? splitHtmlIntoSentences(rawHtml) : rawHtml;
     })() + '</div>';
   if (hasResponse) card += '<div class="journal-response">';
-  if (e.understanding) card += '<h3>理解与回应</h3><div>' + mdWithRefs(e.understanding, e.adviceRefs) + '</div>';
-  if (e.perspective) card += '<h3>另一个值得考虑的角度 <span class="chip">推测</span></h3><div class="perspective-box">' + mdWithRefs(e.perspective, e.adviceRefs) + '</div>';
+  if (e.understanding) card += '<h3 data-part="response">理解与回应</h3><div>' + mdWithRefs(e.understanding, e.adviceRefs) + '</div>';
+  if (e.perspective) card += '<h3 data-part="angle">另一个值得考虑的角度 <span class="chip">推测</span></h3><div class="perspective-box">' + mdWithRefs(e.perspective, e.adviceRefs) + '</div>';
   if (hasAdvice) {
-    card += '<h3>AI 建议</h3><ul class="plain">';
+    card += '<h3 data-part="advice">AI 建议</h3><ul class="plain">';
     e.advice.forEach(function (a) {
       var advice = adviceText(a);
       if (!advice) return;
@@ -1274,7 +1334,7 @@ function buildReaderHtml(e, animate) {
     card += "</ul>";
   }
   if (hasRefs) {
-    card += '<div class="advice-refs"><span class="hint">参考历史日志</span><div class="row">' +
+    card += '<div class="advice-refs" data-part="history"><span class="hint">参考历史日志</span><div class="row">' +
       e.adviceRefs.map(function (ref) {
         var label = (ref.date ? esc(ref.date) + " " : "") + "日志 #" + esc(ref.id);
         return '<button type="button" class="btn small ghost source-link" data-source="' + esc(ref.id) + '">' + label + "</button>";
@@ -1284,7 +1344,7 @@ function buildReaderHtml(e, animate) {
   card += '</div>';
 
   if (e.derivedStale) {
-    return card + readerFooter(e, canFollowStory, hasPrev, hasNext);
+    return card + readerFooter(e, canFollowStory, newer, earlier);
   }
 
   card += '<div class="ebody" data-eb="复盘"' + (tab === "复盘" ? "" : " hidden") + '>';
@@ -1315,19 +1375,23 @@ function buildReaderHtml(e, animate) {
     });
     card += "</ul>";
   }
-  return card + readerFooter(e, canFollowStory, hasPrev, hasNext);
+  return card + readerFooter(e, canFollowStory, newer, earlier);
 }
 
-function readerFooter(e, canFollowStory, hasPrev, hasNext) {
+function readerFooter(e, canFollowStory, newer, earlier) {
+  function neighbor(item, prev) {
+    if (!item) return "";
+    var label = prev ? "较新" : "更早";
+    var title = splitJournalTitle(item.polished).title || timelineCardPreview(item).excerpt;
+    return '<button type="button" id="' + (prev ? "btnReaderPrev" : "btnReaderNext") + '">' +
+      '<span>' + (prev ? "‹ " : "") + label + ' · ' + esc(fmtTimelineDate(item.date)) + (prev ? "" : " ›") + '</span>' +
+      '<strong>' + esc(Array.from(title).slice(0, 44).join("")) + '</strong></button>';
+  }
   var card = "";
-  if (e.raw) card += '<details class="reader-raw-details" style="margin-top:14px"><summary>原始口述</summary><div class="hint" style="white-space:pre-wrap">' + esc(e.raw) + "</div></details>";
+  if (e.raw) card += '<details class="reader-raw-details" style="margin-top:14px"><summary>原始口述</summary><div class="reader-raw-text">' + esc(e.raw) + "</div></details>";
   card += '<div class="reader-bottom-nav">' +
     (canFollowStory ? '<button type="button" class="btn ghost small reader-later-btn" data-follow-story="' + e.id + '">后来呢 →</button>' : "") +
-    '<div class="reader-prev-next">' +
-      '<button type="button" class="btn ghost small" id="btnReaderPrev"' + (hasPrev ? "" : " disabled") + '>‹ 上一篇</button>' +
-      '<span class="reader-gesture-hint">单击正文隐显顶栏 · 双击编辑</span>' +
-      '<button type="button" class="btn ghost small" id="btnReaderNext"' + (hasNext ? "" : " disabled") + '>下一篇 ›</button>' +
-    '</div>' +
+    '<div class="reader-prev-next">' + neighbor(newer, true) + neighbor(earlier, false) + '</div>' +
   '</div>';
   card += '<div class="row reader-footer-del" style="margin-top:10px"><button type="button" class="btn danger small" data-del="' + e.id + '">删除</button></div>';
   card += "</div></article>";
@@ -1397,6 +1461,7 @@ function bindReaderEvents(root) {
       var idx = _tlVisibleEntries.findIndex(function (x) { return x.id === delId; });
       var nextEntry = _tlVisibleEntries[idx + 1] || _tlVisibleEntries[idx - 1] || null;
       api("DELETE", "/api/entries/" + delId).then(function () {
+        renderRevisitCard(null);
         clearEditDraft(delId);
         delete _pinnedEntryIds[delId];
         updateEntryCopies(delId, null);
@@ -1444,7 +1509,6 @@ function alignVisibleTimeline() {
   if (!track || !track.clientWidth || !_selectedEntryId) return;
   clearTimeout(_tlScrollTimer);
   scrollTimelineToEntry(_selectedEntryId, true);
-  if (typeof scheduleTimelineFocusScale === "function") scheduleTimelineFocusScale();
 }
 
 function selectTimelineEntry(eid, opts) {
@@ -1471,6 +1535,7 @@ function selectTimelineEntry(eid, opts) {
       }
       var btn = slot.querySelector ? slot.querySelector(".tl-card") : null;
       if (btn && btn.setAttribute) {
+        btn.tabIndex = active ? 0 : -1;
         btn.setAttribute("aria-selected", active ? "true" : "false");
         if (active) btn.setAttribute("aria-current", "true");
         else if (btn.removeAttribute) btn.removeAttribute("aria-current");
@@ -1493,7 +1558,6 @@ function selectTimelineEntry(eid, opts) {
     if (_readingMode && typeof restoreReaderScrollPos === "function") restoreReaderScrollPos(entry.id);
     else if (_readingMode) $("logList").scrollTop = 0;
   }
-  if (typeof scheduleTimelineFocusScale === "function") scheduleTimelineFocusScale();
 }
 
 function detectSettledTimelineEntry() {
@@ -1573,7 +1637,10 @@ function bindMonthTools() {
 function bindTimelineTools() {
   bindMonthTools();
   var toggle = $("btnReading");
-  if (toggle) toggle.onclick = function () { setReadingMode(!_readingMode); };
+  if (toggle) toggle.onclick = function () {
+    if (!_readingMode && typeof openReaderWithFlip === "function") openReaderWithFlip(_selectedEntryId, null);
+    else setReadingMode(!_readingMode);
+  };
   var reader = $("tlReaderWrap");
   if (!reader) return;
   var start = null;
@@ -1593,7 +1660,7 @@ function bindTimelineTools() {
 if (document.addEventListener) {
   document.addEventListener("keydown", function (e) {
     if (!_readingMode || document.querySelector("dialog[open]")) return;
-    if (e.key === "Escape") setReadingMode(false);
+    if (e.key === "Escape") { window.__sgHandleBack(); return; }
     if (_editingEntry !== null || e.altKey || e.ctrlKey || e.metaKey) return;
     if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
       e.preventDefault();
@@ -1707,7 +1774,7 @@ function renderLog(opts) {
         (moodEmoji ? '<span class="tl-mood" title="' + esc(mood) + '">' + esc(moodEmoji) + '</span>' : "") +
         (e.mode ? '<span class="chip tl-mode">' + esc(e.mode) + '</span>' : "") +
       '</div>' +
-      '<button type="button" class="tl-card" role="tab" aria-selected="' + (active ? "true" : "false") + '"' + (active ? ' aria-current="true"' : "") + ' data-tl-select="' + e.id + '">' +
+      '<button type="button" class="tl-card" role="tab" tabindex="' + (active ? "0" : "-1") + '" aria-selected="' + (active ? "true" : "false") + '"' + (active ? ' aria-current="true"' : "") + ' data-tl-select="' + e.id + '">' +
         (coverSlug ? '<div class="tl-card-cover" style="background-image:url(/scenery/' + esc(coverSlug) + '.webp)" aria-hidden="true"></div>' : "") +
         (prev.title ? '<div class="tl-title">' + esc(prev.title) + '</div>' : "") +
         (prev.excerpt ? '<div class="tl-excerpt' + (prev.title ? "" : " tl-excerpt-only") + '">' + esc(prev.excerpt) + '</div>' : "") +
@@ -1796,7 +1863,6 @@ function renderLog(opts) {
     track.addEventListener("touchstart", cancelProgrammatic, { passive: true });
     track.addEventListener("wheel", cancelProgrammatic, { passive: true });
     track.addEventListener("scroll", function () {
-      if (typeof scheduleTimelineFocusScale === "function") scheduleTimelineFocusScale();
       if (Date.now() < _tlProgrammaticUntil) return;
       clearTimeout(_tlScrollTimer);
       _tlScrollTimer = setTimeout(detectSettledTimelineEntry, 140);
@@ -1814,6 +1880,8 @@ function renderLog(opts) {
       if (nextIdx >= 0 && nextIdx < _tlVisibleEntries.length) {
         ev.preventDefault();
         selectTimelineEntry(_tlVisibleEntries[nextIdx].id, { scroll: true, animate: true });
+        var active = track.querySelector('[aria-selected="true"]');
+        if (active && active.focus) active.focus({preventScroll:true});
       }
     });
   }
@@ -1833,7 +1901,6 @@ function renderLog(opts) {
     _tlProgrammaticUntil = Date.now() + 180;
     track.scrollLeft = prevScroll;
   }
-  if (typeof scheduleTimelineFocusScale === "function") setTimeout(scheduleTimelineFocusScale, 20);
 }
 
 if (typeof window !== "undefined" && window.addEventListener) {

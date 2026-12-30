@@ -270,6 +270,11 @@ function initSceneryEngine() {
 
   function applyScene(scene, url, newRound) {
     _currentScene = scene;
+    if ($("sceneCaption") && $("sceneName")) {
+      $("sceneName").textContent = scene.name;
+      $("sceneCaption").hidden = false;
+      $("scenerySpacer").setAttribute("aria-label", "全屏欣赏" + scene.name);
+    }
     crossfadeTo(url);
     applySceneryTone(scene);
     if ($("app")) $("app").classList.add("with-scenery");
@@ -288,7 +293,7 @@ function initSceneryEngine() {
     try { localStorage.setItem("sg_scenery_seen", JSON.stringify(seen)); } catch (e) {}
     if (typeof syncFavoriteButtonUI === "function") syncFavoriteButtonUI();
     if (button) button.disabled = false;
-    setTimeout(function () { preloadNext(scene.file); }, 1200);
+    setTimeout(function () { if (_currentScene === scene) preloadNext(scene.file); }, 1200);
   }
 
   function loadSpecific(scene) {

@@ -1151,6 +1151,48 @@ test('immersive reading preserves navigation, reader actions and Android back be
   assert.equal(c._selectedEntryId,1);
 });
 
+test('revisit back and forward reuse viewed summaries and ignore superseded replies',async()=>{
+  const {context:c,element:e}=harness();
+  const item=id=>({id,date:'2026-01-02',summary:'第'+id+'条',excerpt:'原文'});
+  let calls=0,reply;
+  c.api=()=>{calls++;return new Promise(resolve=>{reply=resolve;});};
+  c.renderRevisitCard(item(1));
+  const next=c.loadRevisit(true);
+  assert.equal(e('btnRevisitNext').disabled,true);
+  assert.equal(e('revisitExcerpt').textContent,'第1条');
+  reply(item(2));
+  await next;
+  c.loadRevisit(true,-1);
+  assert.equal(e('revisitExcerpt').textContent,'第1条');
+  c.loadRevisit(true,1);
+  assert.equal(e('revisitExcerpt').textContent,'第2条');
+  assert.equal(calls,1);
+  const late=c.loadRevisit(true);
+  c.renderRevisitCard(item(3));
+  reply(item(4));
+  await late;
+  assert.equal(e('revisitExcerpt').textContent,'第3条');
+  assert.equal(e('btnRevisitPrev').disabled,true);
+  c.showLogin();
+  assert.equal(c._revisitPages.length,0);
+  assert.equal(e('revisitExcerpt').textContent,'');
+});
+
+test('reader directory lists only current sections and includes neighboring dates',()=>{
+  const {context:c}=harness();
+  const entry={id:5,date:'2026-02-09',polished:'# 新想法\n正文',raw:'口述',understanding:'理解',advice:['建议']};
+  c._tlVisibleEntries=[{id:6,date:'2026-02-11',polished:'# 后来\n正文'},entry,
+    {id:4,date:'2026-01-06',polished:'# 起初\n正文'}];
+  const html=c.buildReaderHtml(entry);
+  assert.match(html,/data-reader-jump="response"/);
+  assert.match(html,/data-reader-jump="advice"/);
+  assert.match(html,/id="btnReaderPrev".*较新.*后来/);
+  assert.match(html,/id="btnReaderNext".*更早.*起初/);
+  const stale=c.buildReaderHtml({...entry,derivedStale:true});
+  assert.doesNotMatch(stale,/data-reader-jump="(?:response|advice)"/);
+  assert.match(stale,/data-reader-jump="raw"/);
+});
+
 test('phase 1: scenery metadata, revisit days-ago, Huawei-Notes writer tools, and warm motion helpers',()=>{
   const scenerySrc = fs.readFileSync('static/scenery.js', 'utf8');
   const writerSrc = fs.readFileSync('static/writer.js', 'utf8');
